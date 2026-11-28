@@ -137,13 +137,18 @@ the next start without a choice runs the current deployment again.
 
 - **FR-001** The firmware starts one loader from the boot partition. The boot partition
   holds the loader, the loader record, the default set, the previous set (when there
-  is one), at most one trial set, and the recovery image. It holds nothing of the
-  person's and no secret.
+  is one), at most one trial set, the recovery image and, until the installed system
+  has applied it, the installer's settings record: the language and keyboard layout the
+  person chose in the installer. The installed system removes that record once the two
+  are kept in its own configuration; then the boot partition holds nothing of the
+  person's. It never holds a secret.
 - **FR-002** The kernel records, the kernels, the initramfs of every kernel set as it
   was assembled and the command lines stay on the system partition, the same as on
   every machine (004). The boot partition is a copy made from them. Every file on it can
   be made again from the system partition and the recovery's own record, by copying,
-  with no network.
+  with no network, but the settings record while it is there (FR-001); one lost before
+  it was applied costs only the two settings, which the person sets in the running
+  system.
 - **FR-003** GlassineOS creates exactly one firmware boot entry. A deployment, a base or
   a kernel never adds, removes or renames a firmware boot entry. Entries the firmware
   makes by itself (for the removable-media path of FR-034, for example) are the
@@ -457,6 +462,7 @@ the next start without a choice runs the current deployment again.
 | Contract | Owned / consumed | Version | Spec location |
 |---|---|---|---|
 | The loader record | owned (new); read and written by the loader, the installer, the running system and the recovery | `format=1` | `docs/boot-partition.md`, "The loader record" |
+| The installer's settings record | owned (new); written by the installer, applied and then removed by the installed system | `format=1` | `docs/boot-partition.md`, "The settings record" |
 | The boot partition's layout and fixed names | owned (new); consumed by the loader, the installer's `write-boot-files` step and its repair | `format=1` | `docs/boot-partition.md`, "Layout" |
 | A kernel set: its files, the order of its initramfs, its record and id | owned (new); consumed by the loader and the installer | `format=1` | `docs/boot-partition.md`, "A kernel set" |
 | The identities on the command line | owned (new); written by whatever makes a kernel set, read by the initramfs and the running system's tools (FR-051) | two command-line keys | `docs/boot.md`, "Command-line keys" |
