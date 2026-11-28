@@ -23,7 +23,8 @@ the running system's loader update (`glassine-loader-update`, run by the accept 
 after its healthy mark); nothing
 has run on a device ("The running system's writer", below). This page is the contract between the three programs that read or write a PC's boot
 partition: the loader, the installer, and the running system's tools (`glassine-bootimg`,
-`glassine-deploy`, the boot-success step, the recovery). What they do and why is
+`glassine-deploy`, the boot-success step, the recovery, and the step that applies and
+removes the settings record). What they do and why is
 [specs/010](../specs/010-uefi-deployments/spec.md) and
 [specs/011](../specs/011-boot-splash/spec.md); this page gives the paths and the bytes.
 Changes go through this repository first.
@@ -44,15 +45,15 @@ leaves for another.** That is:
 - the probe report of a loader run under a parent bootloader ([handback.md](handback.md));
 - the loader image, where a parent bootloader loads it from there;
 - the kernel sets and the recovery image, where the loader starts them itself (a PC);
-- the installer's settings record: the language and keyboard layout the person chose in
-  the installer, which the installed system starts with (below, a PC).
+- the installer's settings record, until the installed system has applied it: the
+  language and keyboard layout the person chose in the installer (below, a PC).
 
 The block-list record of [blocklist.md](blocklist.md) sits today at the end of the
 GlassineOS slot's boot image partition, where that page puts it. It may move to a region
 of this partition later; until blocklist.md says so, it stays where it is.
 
-Nothing else goes there: nothing of the person's beyond the settings record's two
-choices, no secret, no copy of the deployment state. The partition is not named after Android's `misc` (the bootloader message of the
+Nothing else goes there: nothing of the person's (the settings record's two choices
+only until they are applied), no secret, no copy of the deployment state. The partition is not named after Android's `misc` (the bootloader message of the
 same dual-boot devices); the two are unrelated.
 
 ## Two forms
@@ -112,8 +113,8 @@ define (the records, a kernel set, the image format) are the same in the raw for
 - Everything under `\glassine\sets\` and `\glassine\recovery\` that neither slot of the
   loader record names, and every `.new` file, is left over from a cut write. A writer
   removes it before it writes (010 FR-028). The loader never removes it.
-- Nothing else is on the partition: nothing of the person's beyond the settings record,
-  no secret, no copy of the deployment state.
+- Nothing else is on the partition: nothing of the person's (but the settings record
+  until it is applied), no secret, no copy of the deployment state.
 
 ## Records
 
@@ -142,17 +143,26 @@ keyboard layout. A record of the form above, with these keys:
 | `keyboard` | the keyboard layout's id, the same way (`en-us`, `de`, ...) |
 | `check` | as for every record |
 
+It is one-shot: the installer may leave it, and the installed system removes it once it
+has applied it.
+
 - **Written** by the installer only, with the boot partition's other files at install,
-  when its plan has those choices. Nothing else writes, replaces or removes it; the
-  running system, the loader and the recovery only read it. A writer that clears
-  what a cut write left (Layout) leaves it alone.
-- **Read** by the installed system as the settings it starts with, until the person
+  when its plan has those choices. Nothing writes or replaces it afterwards. A writer that
+  clears what a cut write left (Layout) leaves it alone. The loader and the recovery
+  don't read it.
+- **Applied** by the installed system as the settings it starts with, until the person
   changes them there: a valid record's known ids are applied, an unknown id or key is
   ignored, and an invalid or missing record leaves the system's own defaults (English,
-  the US layout). The loader doesn't read it.
-- It is the one file on the partition that can't be made again from the system
-  partition (010 FR-002): a lost record costs only those two settings, which the person
-  sets again in the running system.
+  the US layout).
+- **Removed** by the installed system once the values are kept in its own configuration
+  on persistent storage (a deployment's boot, not the first start's bare boot, whose
+  configuration is in memory): the partition is mounted read-write for the removal only,
+  like every running-system write here, and the record is never written back. A removal
+  that fails doesn't stop the start and is done at a later one; a record found after the
+  values were applied is removed, not applied again.
+- Once it is removed, the partition holds nothing of the person's and every file on it
+  can be made again from the system partition (010 FR-002). A record lost before it was
+  applied costs only those two settings, which the person sets in the running system.
 
 ## The loader record
 
