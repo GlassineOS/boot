@@ -43,14 +43,16 @@ leaves for another.** That is:
   override;
 - the probe report of a loader run under a parent bootloader ([handback.md](handback.md));
 - the loader image, where a parent bootloader loads it from there;
-- the kernel sets and the recovery image, where the loader starts them itself (a PC).
+- the kernel sets and the recovery image, where the loader starts them itself (a PC);
+- the installer's settings record: the language and keyboard layout the person chose in
+  the installer, which the installed system starts with (below, a PC).
 
 The block-list record of [blocklist.md](blocklist.md) sits today at the end of the
 GlassineOS slot's boot image partition, where that page puts it. It may move to a region
 of this partition later; until blocklist.md says so, it stays where it is.
 
-Nothing else goes there: nothing of the person's, no secret, no copy of the deployment
-state. The partition is not named after Android's `misc` (the bootloader message of the
+Nothing else goes there: nothing of the person's beyond the settings record's two
+choices, no secret, no copy of the deployment state. The partition is not named after Android's `misc` (the bootloader message of the
 same dual-boot devices); the two are unrelated.
 
 ## Two forms
@@ -96,6 +98,7 @@ define (the records, a kernel set, the image format) are the same in the raw for
 \glassine\splash\default.gspl     the release's splash
 \glassine\splash\splash.gspl      the splash the system set
 \glassine\splash\override.gspl    the one-time override
+\glassine\settings.rec            the installer's settings record (below)
 ```
 
 - Names are written as shown, in lower case apart from the firmware's `EFI` and `BOOT`.
@@ -109,12 +112,12 @@ define (the records, a kernel set, the image format) are the same in the raw for
 - Everything under `\glassine\sets\` and `\glassine\recovery\` that neither slot of the
   loader record names, and every `.new` file, is left over from a cut write. A writer
   removes it before it writes (010 FR-028). The loader never removes it.
-- Nothing else is on the partition: nothing of the person's, no secret, no copy of the
-  deployment state.
+- Nothing else is on the partition: nothing of the person's beyond the settings record,
+  no secret, no copy of the deployment state.
 
 ## Records
 
-Both records on the boot partition are text: `key=value`, one per line, each line ended
+The records on the boot partition are text: `key=value`, one per line, each line ended
 by a newline (0x0A), no carriage return, UTF-8. The first line is `format=1`. Unknown
 keys are ignored, a missing key is empty, and a key appears once. A reader refuses a
 format newer than it knows. The last line is the check:
@@ -125,6 +128,31 @@ check=<sha256, 64 hex digits, of every byte of the file before this line>
 
 A record whose check line is missing or wrong, or that isn't text of this form, is not
 valid, and nothing in it is used.
+
+## The settings record
+
+`\glassine\settings.rec` holds what the person chose in the installer for the system it
+installs, beside the choices that shape the installation itself: the language and the
+keyboard layout. A record of the form above, with these keys:
+
+| Key | Value |
+|---|---|
+| `format` | `1` |
+| `language` | the language's id, as the installer's device description offers it (`en-us`, `de`, ...) |
+| `keyboard` | the keyboard layout's id, the same way (`en-us`, `de`, ...) |
+| `check` | as for every record |
+
+- **Written** by the installer only, with the boot partition's other files at install,
+  when its plan has those choices. Nothing else writes, replaces or removes it; the
+  running system, the loader and the recovery only read it. A writer that clears
+  what a cut write left (Layout) leaves it alone.
+- **Read** by the installed system as the settings it starts with, until the person
+  changes them there: a valid record's known ids are applied, an unknown id or key is
+  ignored, and an invalid or missing record leaves the system's own defaults (English,
+  the US layout). The loader doesn't read it.
+- It is the one file on the partition that can't be made again from the system
+  partition (010 FR-002): a lost record costs only those two settings, which the person
+  sets again in the running system.
 
 ## The loader record
 
