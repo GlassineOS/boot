@@ -251,10 +251,49 @@ ok "watchdogs: gw_open + gw_feed ping every listed device, gw_close closes them"
     gw_feed; gw_feed; [ \"\$(cat /tmp/f0)\" = kk ] && [ \"\$(cat /tmp/f1)\" = kk ] || exit 1
     gw_close; [ -z \"\$GW_FDS\" ] && [ ! -e /proc/self/fd/7 ] && [ ! -e /proc/self/fd/5 ]'"
 
+# --- a kexec trial (glassine.trial=bare): the disks read-only, the base on a tmpfs upper ---
+# the sysfs of an eMMC: a disk, its boot area, a partition (the root), and a loop disk
+# that stays writable; force_ro is a plain file here, so "ro" is what the test sets
+TB=/sysblock4; rm -rf $TB; mkdir -p $TB/mmcblk0 $TB/mmcblk0boot0 $TB/mmcblk0p9 $TB/loop0
+for d in mmcblk0 mmcblk0boot0 mmcblk0p9 loop0; do echo 1 > $TB/$d/ro; done; echo 0 > $TB/loop0/ro
+echo 0 > $TB/mmcblk0/force_ro; echo 0 > $TB/mmcblk0boot0/force_ro; : > $TB/mmcblk0p9/partition
+printf 'MAJOR=179\nDEVNAME=mmcblk0p9\nPARTN=9\nPARTNAME=rootfs\n' > $TB/mmcblk0p9/uevent
+export GLASSINE_INIT_SYSBLOCK=$TB GLASSINE_INIT_LIB=/m/lib
+T="panic=5 rdinit=/init glassine.return=3 _kip_initramfs glassine.trial=bare glassine.trial.base=b1"
+mounts() { grep '^mount -t \(btrfs\|ext[234]\) ' /calls.$1; }   # the disks' file systems (proc, sys, dev are the init's own)
+run trial "$T glassine.devmode=usb" /dep.conf
+ok "trial: the disks set read-only (force_ro) before any mount, a loop disk left alone" "[ \"\$(cat $TB/mmcblk0/force_ro)\" = 1 ] && [ \"\$(cat $TB/mmcblk0boot0/force_ro)\" = 1 ] && grep -q 'trial: 2 disk(s) read-only' /kmsg.trial"
+ok "trial: the system partition mounted read-only without a log replay, as the only partition mounted" "mounts trial | grep -qx 'mount -t btrfs -o ro,rescue=nologreplay /dev/mmcblk0p9 /newroot.sys' && [ \"\$(mounts trial | wc -l)\" = 1 ]"
+ok "trial: no fsck, nothing mounted read-write" "! grep -q '^e2fsck' /calls.trial && ! mounts trial | grep -q ' rw\|,rw'"
+ok "trial: glassine.devmode=usb ignored: no listeners, no root shell" "! listens trial && grep -q 'trial: glassine.devmode=usb ignored' /kmsg.trial"
+ok "trial that cannot boot: reboot, never a poweroff, never a wait for a host" "grep -q '^reboot -f' /calls.trial && ! grep -q '^poweroff' /calls.trial && grep -q 'trial boot FAILED before switch_root: rebooting' /kmsg.trial"
+ok "trial: no record read (no hibernate resume, no loader record, no kernel mode)" "! grep -q 'resuming\|loader record\|image .*: ' /kmsg.trial"
+ok "trial: the init places the account state after the stubs and then removes /trial-state (the unit tests are in test/trial)" "grep -q \"gr_trial_state .*TRIAL_STATE:-/trial-state\" /m/initramfs/init && grep -q \"rm -rf .*TRIAL_STATE:-/trial-state\" /m/initramfs/init"
+echo 0 > $TB/mmcblk0boot0/ro
+run trial-rw "$T" /dep.conf
+ok "trial: a disk that stays writable: nothing mounted, reboot" "grep -q 'trial: not read-only: mmcblk0boot0' /kmsg.trial-rw && [ -z \"\$(mounts trial-rw)\" ] && grep -q '^reboot -f' /calls.trial-rw"
+echo 1 > $TB/mmcblk0boot0/ro
+run trial-nobase "panic=5 rdinit=/init glassine.return=3 _kip_initramfs glassine.trial=bare" /dep.conf
+ok "trial without glassine.trial.base=: refused, nothing mounted" "grep -q 'glassine.trial.base= is needed, once' /kmsg.trial-nobase && [ -z \"\$(mounts trial-nobase)\" ]"
+run trial-kind "panic=5 rdinit=/init glassine.return=3 _kip_initramfs glassine.trial=real glassine.trial.base=b1" /dep.conf
+ok "an unknown trial kind: refused (never a normal boot), nothing mounted, reboot" "grep -q \"trial: 'real' is not a trial kind\" /kmsg.trial-kind && [ -z \"\$(mounts trial-kind)\" ] && grep -q '^reboot -f' /calls.trial-kind"
+run trial-empty "panic=5 rdinit=/init glassine.return=3 _kip_initramfs glassine.trial= glassine.trial.base=b1" /dep.conf
+ok "glassine.trial= with no value: a refused trial, not a normal boot" "grep -q 'is not a trial kind' /kmsg.trial-empty && [ -z \"\$(mounts trial-empty)\" ]"
+run trial-min "$T glassine.trial.return=0" /dep.conf
+ok "glassine.trial.return=0: refused, nothing mounted" "grep -q 'glassine.trial.return=0 is not a number of minutes' /kmsg.trial-min && [ -z \"\$(mounts trial-min)\" ]"
+run trial-badbase "panic=5 rdinit=/init glassine.return=3 _kip_initramfs glassine.trial=bare glassine.trial.base=../b1" /dep.conf
+ok "a base id that is a path: refused before the base is looked for" "grep -q \"trial: '../b1' is not a base id\" /kmsg.trial-badbase && ! [ -e /newroot.sys/../b1 ]"
+printf 'ROOT_PART=rootfs\nROOT_FSTYPE=ext4\n' > /plain2.conf
+run trial-plain "$T" /plain2.conf
+ok "the plain layout has no trial: refused, nothing mounted" "grep -q 'only the deployments layout has trials' /kmsg.trial-plain && [ -z \"\$(mounts trial-plain)\" ]"
+run trial-twice "panic=5 rdinit=/init glassine.return=3 _kip_initramfs glassine.trial=bare glassine.trial.base=b1 glassine.trial.base=b2" /dep.conf
+ok "glassine.trial.base= given twice: refused" "grep -q 'glassine.trial.base= is needed, once' /kmsg.trial-twice && [ -z \"\$(mounts trial-twice)\" ]"
+unset GLASSINE_INIT_SYSBLOCK GLASSINE_INIT_LIB
+
 # --- no board config ---
 run noboard "panic=5 rdinit=/init glassine.return=3 glassine.devmode=usb" /does-not-exist
 ok "no board config: said, no listeners, no root to boot: powers off" "grep -q 'no board config' /kmsg.noboard && ! listens noboard && grep -q 'none configured' /kmsg.noboard && grep -q '^poweroff -f' /calls.noboard"
 
-ok "the test overrides are dropped when the init is PID 1" "[ \"\$(grep -n 'unset GLASSINE_INIT_CMDLINE GLASSINE_INIT_BOARD GLASSINE_INIT_HOOKS GLASSINE_INIT_LIB GLASSINE_INIT_SYSBLOCK GLASSINE_INIT_DEVDIR' /m/initramfs/init | cut -d: -f1)\" -lt \"\$(grep -n '^CMDF=' /m/initramfs/init | cut -d: -f1)\" ]"
+ok "the test overrides are dropped when the init is PID 1" "[ \"\$(grep -n 'unset GLASSINE_INIT_CMDLINE GLASSINE_INIT_BOARD GLASSINE_INIT_HOOKS GLASSINE_INIT_LIB GLASSINE_INIT_SYSBLOCK GLASSINE_INIT_DEVDIR GLASSINE_INIT_TRIAL_PAD GLASSINE_INIT_TRIAL_REBOOT' /m/initramfs/init | cut -d: -f1)\" -lt \"\$(grep -n '^CMDF=' /m/initramfs/init | cut -d: -f1)\" ]"
 
 [ $fails = 0 ] && echo "ALL PASS" || { echo "$fails FAILED"; for f in /kmsg.*; do echo "--- $f"; cat $f; done; exit 1; }

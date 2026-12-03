@@ -84,6 +84,7 @@ check:
 	sh test/devmode/test.sh
 	sh test/reboot/test.sh
 	sh test/openrc/test.sh
+	sh test/trial/test.sh
 
 clean:
 	rm -f glassine-reboot glassine-slot initramfs.cpio.gz

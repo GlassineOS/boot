@@ -19,6 +19,15 @@
 #   glassine-bootimg-promote judges it. Otherwise, without developer mode, it
 #   runs the default boot as well (back to the default slot if that fails).
 #
+# TRIAL boot (glassine.trial=bare, the kernel was started by kexec from the running
+#   daily system to try it; docs/boot.md, "Trial boots"): the base glassine.trial.base=
+#   on a tmpfs upper, the system partition read-only, userdata never mounted, every
+#   eMMC disk set read-only first (the init refuses to boot the trial if that cannot be
+#   verified), no hibernation resume, no developer mode, nothing written to a state
+#   record or a boot partition. It returns to the daily system by itself:
+#   glassine.trial.return=<minutes> (default 10) a service in the session reboots,
+#   and a boot that cannot start the trial reboots at once (never stays here).
+#
 # Developer mode (glassine.devmode=usb, off by default) opens USB networking
 # on the board's DEVMODE_ADDR: a root shell (telnet, no password) and HTTP
 # endpoints. Anyone with a cable gets root, so it is for development only;
@@ -60,7 +69,7 @@ mkdir -p /dev/pts && mount -t devpts devpts /dev/pts
 log() { echo "<3>glassine-boot: $*" > /dev/kmsg; }
 # The host test's overrides (test/initramfs). Never as PID 1: the kernel puts
 # unknown command line words of the form A=B into PID 1's environment.
-[ $$ = 1 ] && unset GLASSINE_INIT_CMDLINE GLASSINE_INIT_BOARD GLASSINE_INIT_HOOKS GLASSINE_INIT_LIB GLASSINE_INIT_SYSBLOCK GLASSINE_INIT_DEVDIR
+[ $$ = 1 ] && unset GLASSINE_INIT_CMDLINE GLASSINE_INIT_BOARD GLASSINE_INIT_HOOKS GLASSINE_INIT_LIB GLASSINE_INIT_SYSBLOCK GLASSINE_INIT_DEVDIR GLASSINE_INIT_TRIAL_PAD GLASSINE_INIT_TRIAL_REBOOT GLASSINE_INIT_TRIAL_STATE
 CMDF=${GLASSINE_INIT_CMDLINE:-/proc/cmdline}
 SYSBLOCK=${GLASSINE_INIT_SYSBLOCK:-/sys/class/block} DEVDIR=${GLASSINE_INIT_DEVDIR:-/dev}
 BOARD=${GLASSINE_INIT_BOARD:-/etc/glassine-boot/board.conf}
@@ -107,6 +116,13 @@ fi
 
 arg() { sed -n "s/.*$1=\([^ ]*\).*/\1/p" "$CMDF"; }
 RETURN_S=$(arg glassine.return); [ -n "$RETURN_S" ] || RETURN_S=180
+# The kexec trial (above). A word that is not a known kind is a refused trial (it
+# never falls through to a normal boot: a trial's command line comes from a launcher
+# that expects the rules below).
+TRIAL=''
+if grep -qE '(^|[[:space:]])glassine\.trial=' "$CMDF"; then
+    TRIAL=$(arg glassine.trial); [ -n "$TRIAL" ] || TRIAL=invalid
+fi
 
 # Previous boot's pstore (its kernel log; the default boot saves it)
 mkdir -p /sys/fs/pstore /tmp/prev-pstore
@@ -117,7 +133,10 @@ DEFAULT=0
 [ -z "$DEFAULT_ROLE_MATCH" ] && DEFAULT=1
 grep -qw glassine.test "$CMDF" && DEFAULT=0
 DEVMODE=0
-if [ "$(arg glassine.devmode)" = usb ]; then
+if [ -n "$TRIAL" ]; then
+    # a trial never opens a root shell on USB, whatever the command line it inherited
+    [ "$(arg glassine.devmode)" != usb ] || log "trial: glassine.devmode=usb ignored"
+elif [ "$(arg glassine.devmode)" = usb ]; then
     if [ -n "$DEVMODE_ADDR" ]; then DEVMODE=1
     else log "glassine.devmode=usb, but the board config has no DEVMODE_ADDR: developer mode off"; fi
 fi
@@ -337,6 +356,108 @@ mount_deployments() {
     gr_boot "/dev/$P" "${U:+/dev/$U}" "$USERDATA_PREFIX" $NEWROOT "$(uname -r)" "$IMG_ID" "$ONCE" || return 1
     log "default: deployment $GR_BOOTED"
 }
+# The trial's disks: every disk of the board's storage set read-only at the block
+# layer (force_ro covers its partitions; BLKROSET would not cover a disk that appears
+# later), so nothing the session or its services do can reach a partition: not
+# userdata (a service that mounts it finds it read-only), not the boot image, the recovery
+# partition, misc or the partition table. Loop, RAM and compressed-RAM disks are the
+# system's own and stay writable. Verified through every disk's and partition's own
+# "ro": 0 = all read-only and at least one real disk, 1 = not (said).
+trial_ro() {
+    _tn=0 _tb=''
+    for _td in "$SYSBLOCK"/*; do
+        [ -e "$_td/ro" ] || continue
+        _tname=${_td##*/}
+        case $_tname in loop*|ram*|zram*|dm-*|nbd*|md*|sr*|fd*) continue ;; esac
+        # a partition: its disk's setting covers it
+        [ -e "$_td/partition" ] && continue
+        [ -e "$_td/force_ro" ] && echo 1 > "$_td/force_ro" 2>/dev/null
+        _tn=$((_tn + 1))
+    done
+    for _td in "$SYSBLOCK"/*; do
+        [ -e "$_td/ro" ] || continue
+        _tname=${_td##*/}
+        case $_tname in loop*|ram*|zram*|dm-*|nbd*|md*|sr*|fd*) continue ;; esac
+        [ "$(cat "$_td/ro" 2>/dev/null)" = 1 ] || _tb="$_tb $_tname"
+    done
+    [ $_tn -ge 1 ] || { log "trial: no disk found to make read-only"; return 1; }
+    [ -z "$_tb" ] || { log "trial: not read-only:$_tb"; return 1; }
+    log "trial: $_tn disk(s) read-only"
+}
+
+# The trial's root: the disks read-only, then the base on a tmpfs upper (gr_boot_trial),
+# and what the session needs to end by itself (trial_inject).
+mount_trial() {
+    [ "$TRIAL" = bare ] || { log "trial: '$TRIAL' is not a trial kind (bare): nothing booted"; return 1; }
+    [ "$ROOT_LAYOUT" = deployments ] || { log "trial: only the deployments layout has trials: nothing booted"; return 1; }
+    TB=$(cmdkey glassine.trial.base) || { log "trial: glassine.trial.base= is needed, once: nothing booted"; return 1; }
+    TR=$(cmdkey glassine.trial.return) || TR=10
+    case $TR in ''|*[!0-9]*|0) log "trial: glassine.trial.return=$TR is not a number of minutes (1 or more): nothing booted"; return 1 ;; esac
+    # the disks of this boot may still be appearing: twice, a second apart
+    trial_ro || { sleep 1; trial_ro; } || { log "trial: the disks cannot be set read-only: nothing mounted"; return 1; }
+    # the eMMC's boot areas appear after the main disk: once more before the mounts
+    sleep 1; trial_ro || { log "trial: the disks cannot be set read-only: nothing mounted"; return 1; }
+    gr_boot_trial "/dev/$P" $NEWROOT "$(uname -r)" "$TB" || return 1
+    GR_TRIAL="${GR_TRIAL}return_min=$TR
+"
+    trial_inject "$NEWROOT.rw" "$TR"
+    gr_trial_state "$NEWROOT.rw" "${GLASSINE_INIT_TRIAL_STATE:-/trial-state}"
+    rm -rf "${GLASSINE_INIT_TRIAL_STATE:-/trial-state}"
+    trial_floor "$NEWROOT" "$TR"
+    log "default: trial boot of $GR_BOOTED, back to the daily system after $TR min"
+}
+
+# trial_inject ROOT MIN: into the merged root's tmpfs upper (ROOT = the writable
+# merged view): the service that returns to the daily system after MIN minutes, and
+# the services that must not run in a trial made to do nothing (below).
+trial_inject() {
+    mkdir -p "$1/etc/init.d" "$1/etc/runlevels/boot" || { log "trial: cannot place the return service"; return 0; }
+    cat > "$1/etc/init.d/glassine-trial" <<'EOT'
+#!/sbin/openrc-run
+# glassine: a kexec trial boot (placed by the boot initramfs, never in the image):
+# the return to the daily system. start() leaves a timer that reboots after the
+# trial's minutes (/run/glassine/trial return_min=), gently first, then at once.
+# Nothing stops it: a reboot by hand ends the session too.
+# shellcheck disable=SC2034  # read by openrc-run
+description="glassine trial: reboot into the daily system when the time is up"
+
+depend() {
+	after sysfs
+	before localmount
+}
+
+start() {
+	_m=$(sed -n 's/^return_min=//p' /run/glassine/trial 2>/dev/null | head -n 1)
+	case $_m in ''|*[!0-9]*|0) _m=10 ;; esac
+	ebegin "glassine trial: back to the daily system in $_m min"
+	start-stop-daemon --start --background --make-pidfile --pidfile /run/glassine/trial-timer.pid 		--exec /bin/sh -- -c "sleep $((_m * 60)); echo '<3>glassine-trial: time is up, rebooting' > /dev/kmsg; reboot; sleep 45; reboot -f"
+	eend $?
+}
+
+stop() { return 0; }
+EOT
+    chmod 755 "$1/etc/init.d/glassine-trial"
+    ln -sf /etc/init.d/glassine-trial "$1/etc/runlevels/boot/glassine-trial"
+    # services that must not run in a trial are replaced by ones that do nothing and
+    # succeed (so a service that needs them still starts; taking them out of a runlevel
+    # would not stop that): the first start of an installed system (it would format),
+    # and board.conf TRIAL_MASK: the power daemon (no suspend in a first trial) and
+    # whatever else would mount or write userdata
+    for _tm in glassine-first-start glassine-powerd ${TRIAL_MASK:-}; do
+        [ -e "$1/etc/init.d/$_tm" ] || continue
+        printf '#!/sbin/openrc-run\n# a trial boot: not run\ndescription="not run in a trial boot"\nstart() { return 0; }\nstop() { return 0; }\n' > "$1/etc/init.d/$_tm" &&
+            chmod 755 "$1/etc/init.d/$_tm" && log "trial: $_tm does nothing"
+    done
+}
+
+# trial_floor ROOT MIN: the return that does not depend on OpenRC (the service above is
+# the polite one): a process in the new root (chroot, so it outlives the switch_root) that
+# reboots at once, two minutes after the service's reboot is due. A system whose init
+# is stuck still goes back. (A kernel that is stuck is the PMIC watchdog's: it stops being petted.)
+trial_floor() {
+    ( exec chroot "$1" /bin/sh -c "sleep $(( $2 * 60 + ${GLASSINE_INIT_TRIAL_PAD:-120} )); echo '<3>glassine-trial: the hard limit is reached, rebooting' > /dev/kmsg; exec ${GLASSINE_INIT_TRIAL_REBOOT:-reboot -f}" ) </dev/null >/dev/null 2>&1 &
+}
+
 root_release() {
     if [ "$ROOT_LAYOUT" = deployments ]; then gr_boot_umount $NEWROOT; else umount $NEWROOT; fi
 }
@@ -363,7 +484,9 @@ boot_default() {
     [ -n "$P" ] || { log "default: root partition $(part_what glassine.system "$ROOT_PART") not found"; return 1; }
     log "default: root partition $(part_what glassine.system "$ROOT_PART") is /dev/$P"
     mkdir -p $NEWROOT
-    if [ "$ROOT_LAYOUT" = deployments ]; then
+    if [ -n "$TRIAL" ]; then
+        mount_trial || return 1
+    elif [ "$ROOT_LAYOUT" = deployments ]; then
         mount_deployments || return 1
     else
         # Preen before mounting read-write, as a distribution does (fixes the
@@ -406,6 +529,16 @@ boot_default() {
     mount --move /proc $NEWROOT/proc
     exec switch_root $NEWROOT /sbin/init
 }
+
+# The trial: the boot above, or back to the daily system. Never a shell, never the
+# test role's wait for a host, never a poweroff: the one thing a failed trial does is
+# reboot (the kexec launcher's own net, the PMIC watchdog, is behind that).
+if [ -n "$TRIAL" ]; then
+    boot_default
+    log "trial boot FAILED before switch_root: rebooting into the daily system"
+    sync; reboot -f
+    while :; do sleep 3600; done        # PID 1 never exits
+fi
 
 # The test boot of an image glassine-bootimg staged (its glassine.img= = the
 # ID in the root fs's /var/lib/glassine-bootimg/pending; in the deployments
