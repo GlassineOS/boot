@@ -465,6 +465,46 @@ gr_trial_id() {
     return 0
 }
 
+# gr_trial_state ROOT STATE: what a trial boot has of the running system's accounts and
+# settings. STATE is a directory the kernel unpacked from the extra archive the launcher
+# appended to the initramfs (built on the device, in memory, from an explicit list of
+# the live /etc: accounts, SSH keys, settings, the enabled services; never userdata,
+# never saved Wi-Fi networks). ROOT = the merged root's writable view (the tmpfs
+# upper). Files go in one by one (a directory the base has keeps its owner and mode),
+# an existing link or file is replaced, and the account's home is made empty (seeded
+# from /etc/skel) under the tmpfs, owned by it. The first-run setup must not ask
+# anything: setup.conf gets network=skipped and packs= appended (the last line of a key
+# wins) and is made if the system had none. No STATE: nothing, and no desktop account
+# means the setup would run (said). Always returns 0: a trial without it is still a trial.
+gr_trial_state() {
+    [ -d "$2" ] || { gr_log "trial: no account state in the initramfs (the base's own accounts)"; return 0; }
+    _gt_n=0 _gt_l=${TMPDIR:-/tmp}/gr-trial-state.list
+    ( cd "$2" && find . -type d ) > "$_gt_l" || return 0
+    while read -r _gt_d; do mkdir -p "$1/$_gt_d"; done < "$_gt_l"
+    ( cd "$2" && find . ! -type d ) > "$_gt_l" || return 0
+    while read -r _gt_f; do
+        _gt_f=${_gt_f#./}
+        rm -f "$1/$_gt_f"
+        if cp -a "$2/$_gt_f" "$1/$_gt_f"; then _gt_n=$((_gt_n + 1)); else gr_log "trial: cannot place /$_gt_f"; fi
+    done < "$_gt_l"
+    rm -f "$_gt_l"
+    [ ! -d "$1/root/.ssh" ] || chmod 700 "$1/root/.ssh"
+    mkdir -p "$1/etc/glassine"
+    printf '%s\n' '# trial boot: nothing to ask' 'network=skipped' 'packs=' >> "$1/etc/glassine/setup.conf"
+    gr_log "trial: $_gt_n files of the running system's account state placed"
+    _gt_a=$(awk -F: '$3 >= 1000 && $3 < 65534 { print $1 ":" $3 ":" $4 ":" $6; exit }' "$1/etc/passwd" 2>/dev/null)
+    if [ -z "$_gt_a" ]; then gr_log "trial: no desktop account in the carried passwd (the first-run setup will show)"; return 0; fi
+    IFS=: read -r _gt_u _gt_i _gt_g _gt_h <<EOT
+$_gt_a
+EOT
+    case $_gt_h in /home/?*) ;; *) gr_log "trial: the account's home $_gt_h is not under /home: not made"; return 0 ;; esac
+    mkdir -p "$1$_gt_h" && chmod 755 "$1$_gt_h" || return 0
+    [ ! -d "$1/etc/skel" ] || cp -a "$1/etc/skel/." "$1$_gt_h/" 2>/dev/null
+    chown -R "$_gt_i:$_gt_g" "$1$_gt_h"
+    gr_log "trial: $_gt_u's home $_gt_h is empty on the tmpfs (the seeds of /etc/skel)"
+    return 0
+}
+
 # gr_boot_trial SYSDEV NEWROOT KREL BASE: the boot of a kexec trial (glassine.trial=bare):
 # BASE (a base's id) on a tmpfs upper, and nothing else. The system partition is
 # mounted read-only without a log replay (never read-write, no state lock, no state

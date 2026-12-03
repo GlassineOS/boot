@@ -27,7 +27,11 @@ mkdir -p $B/etc/init.d $B/etc/runlevels/default $B/etc/runlevels/boot $B/$HD/use
 mkdir -p $B/bin; cp /bin/busybox $B/bin/; cp /lib/ld-musl-*.so.1 $B/lib/
 for a in sh sleep echo; do ln -s busybox $B/bin/$a; done
 echo base > $B/etc/hostname
-for n in glassine-powerd na1-powerd sshd; do : > $B/etc/init.d/$n; ln -s /etc/init.d/$n $B/etc/runlevels/default/$n; done
+mkdir -p $B/etc/skel $B/etc/glassine; echo skel > $B/etc/skel/.profile
+echo 'root:x:0:0:root:/root:/bin/sh' > $B/etc/passwd; echo 'root:x:0:' > $B/etc/group; chmod 640 $B/etc/passwd
+: > $B/etc/init.d/glassine-first-start; : > $B/etc/init.d/svc-home; : > $B/etc/init.d/keepme
+for n in glassine-first-start svc-home keepme; do ln -s /etc/init.d/$n $B/etc/runlevels/boot/$n; done
+for n in glassine-powerd svc-power sshd; do : > $B/etc/init.d/$n; ln -s /etc/init.d/$n $B/etc/runlevels/default/$n; done
 echo 'seed' > $B/$HD/user/.profile
 btrfs property set -ts $B ro true
 btrfs -q subvolume create $S/modules/7.3.0; mkdir -p $S/modules/7.3.0/kernel; echo ko > $S/modules/7.3.0/kernel/x.ko
@@ -55,10 +59,36 @@ ok "/var/tmp shared, nothing from userdata (storage: vartmp only)" "[ \"\$(echo 
 awk '/^trial_inject\(\) \{/ { f = 1 } /^root_release\(\) \{/ { f = 0 } f' /p/initramfs/init > $W/inject.sh
 log() { echo "log: $*" >> $W/log; }
 . $W/inject.sh
-trial_inject $R.rw 7
+TRIAL_MASK='svc-power svc-home absent-one' trial_inject $R.rw 7
 ok "trial_inject: the return service is in the boot runlevel, executable, with the minutes read from the marker" "[ -x $R.rw/etc/init.d/glassine-trial ] && [ -L $R.rw/etc/runlevels/boot/glassine-trial ] && grep -q 'return_min=' $R.rw/etc/init.d/glassine-trial && sh -n $R.rw/etc/init.d/glassine-trial"
-ok "trial_inject: the power daemons are not started (removed from their runlevel), the rest stays" "[ ! -e $R.rw/etc/runlevels/default/glassine-powerd ] && [ ! -L $R.rw/etc/runlevels/default/na1-powerd ] && [ -L $R.rw/etc/runlevels/default/sshd ]"
-ok "trial_inject: the base is untouched (the entries are whiteouts in the upper)" "[ -L $R.sys/bases/b1/etc/runlevels/default/glassine-powerd ] && [ -c $R.tmp/upper/etc/runlevels/default/glassine-powerd ]"
+is_stub() { grep -q 'not run in a trial' "$R.rw/etc/init.d/$1" && grep -q 'start() { return 0; }' "$R.rw/etc/init.d/$1"; }
+ok "trial_inject: the power daemons, the first start and TRIAL_MASK's services do nothing and succeed" "is_stub glassine-powerd && is_stub svc-power && is_stub glassine-first-start && is_stub svc-home && [ ! -e $R.rw/etc/init.d/absent-one ]"
+ok "trial_inject: they stay in their runlevels (a service that needs one still starts); the rest is the base's own" "[ -L $R.rw/etc/runlevels/default/glassine-powerd ] && [ -L $R.rw/etc/runlevels/boot/svc-home ] && [ ! -s $R.rw/etc/init.d/keepme ] && [ -L $R.rw/etc/runlevels/default/sshd ]"
+ok "trial_inject: the base is untouched (the stubs are copies in the upper)" "[ ! -s $R.sys/bases/b1/etc/init.d/glassine-powerd ] && [ -s $R.tmp/upper/etc/init.d/glassine-powerd ]"
+# --- the account state the launcher appends (gr_trial_state)
+S1=$W/state; mkdir -p $S1/etc/dropbear $S1/etc/appcfg $S1/etc/glassine $S1/etc/runlevels/default $S1/root/.ssh $S1/var/lib/dbus
+printf 'root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1001:u:/%s/user:/bin/sh\nglassine-setup:x:101:101::/var/lib/glassine/setup-home:/bin/sh\n' "$HD" > $S1/etc/passwd
+printf 'root:x:0:\nuser:x:1001:\n' > $S1/etc/group
+echo 'user:$6$hash::0:::::' > $S1/etc/shadow; chmod 600 $S1/etc/shadow
+echo hostkey > $S1/etc/dropbear/dropbear_ed25519_host_key; echo ssh-ed25519 AAAA > $S1/root/.ssh/authorized_keys; chmod 700 $S1/root/.ssh; chmod 600 $S1/root/.ssh/authorized_keys
+echo 'rotation=0' > $S1/etc/appcfg/eink.conf; ln -s /etc/init.d/extra $S1/etc/runlevels/default/extra
+printf 'language=de\npacks=office\nnetwork=wifi\n' > $S1/etc/glassine/setup.conf; echo mid > $S1/etc/machine-id
+ETC_MODE=$(stat -c %a $R.rw/etc)
+gr_trial_state $R.rw $S1
+ok "gr_trial_state: the accounts, host keys, authorized_keys, settings and runlevel links are in the root" "grep -q '^user:x:1000:' $R/etc/passwd && [ -s $R/etc/shadow ] && [ -s $R/etc/dropbear/dropbear_ed25519_host_key ] && [ -s $R/root/.ssh/authorized_keys ] && [ -s $R/etc/appcfg/eink.conf ] && [ -L $R/etc/runlevels/default/extra ] && [ \"\$(cat $R/etc/machine-id)\" = mid ]"
+ok "gr_trial_state: modes kept (shadow 600, authorized_keys 600 in a 700 directory); the base's /etc keeps its mode" "[ \"\$(stat -c %a $R/etc/shadow)\" = 600 ] && [ \"\$(stat -c %a $R/root/.ssh)\" = 700 ] && [ \"\$(stat -c %a $R/root/.ssh/authorized_keys)\" = 600 ] && [ \"\$(stat -c %a $R.rw/etc)\" = $ETC_MODE ]"
+ok "gr_trial_state: the account's home is empty on the tmpfs, owned by it, seeded from /etc/skel" "[ \"\$(stat -c %u:%g $R/$HD/user)\" = 1000:1001 ] && [ \"\$(cat $R/$HD/user/.profile)\" = skel ] && [ \"\$(stat -c %u:%g $R/$HD/user/.profile)\" = 1000:1001 ] && [ -e $R.tmp/upper/$HD/user/.profile ] && [ \"\$(ls -A $R/home | tr '\\n' ' ')\" = 'user ' ]"
+ok "gr_trial_state: nothing for the first-run setup to ask (setup.conf ends with network=skipped and packs=)" "[ \"\$(tail -n 2 $R/etc/glassine/setup.conf | tr '\\n' ' ')\" = 'network=skipped packs= ' ] && grep -qx language=de $R/etc/glassine/setup.conf"
+ok "gr_trial_state: nothing of it reached the base or userdata" "[ ! -e $R.sys/bases/b1/etc/shadow ] && [ \"\$(cat $R.sys/bases/b1/$HD/user/.profile)\" = seed ] && ! mountpoint -q $R.ud"
+rm -rf $R.rw/$HD/user
+S2=$W/state2; mkdir -p $S2/etc; printf 'root:x:0:0:root:/root:/bin/sh\n' > $S2/etc/passwd; : > $W/log
+gr_trial_state $R.rw $S2
+ok "gr_trial_state: no desktop account in the carried passwd: said, no home made, setup.conf still has nothing to ask" "grep -q 'no desktop account' $W/log && [ ! -e $R/$HD/user ] && grep -qx network=skipped $R/etc/glassine/setup.conf"
+rm -f $R.rw/etc/glassine/setup.conf; : > $W/log
+gr_trial_state $R.rw $W/nonexistent
+ok "gr_trial_state: no archive: nothing changed, said, 0" "[ \$? = 0 ] && grep -q 'no account state' $W/log && [ ! -e $R/etc/glassine/setup.conf ]"
+gr_trial_state $R.rw $S2
+ok "gr_trial_state: a system with no setup.conf gets one with nothing to ask" "[ \"\$(sed -n 2,3p $R/etc/glassine/setup.conf | tr '\\n' ' ')\" = 'network=skipped packs= ' ]"
 # the return that does not depend on OpenRC: a process in the new root, a short pad here
 awk '/^trial_floor\(\) \{/ { f = 1 } /^root_release\(\) \{/ { f = 0 } f' /p/initramfs/init > $W/floor.sh
 . $W/floor.sh
@@ -81,7 +111,7 @@ ok "the system partition and userdata are byte for byte what they were" "[ \"\$(
 # --- the tools -----------------------------------------------------------------------
 T=$W/trial-marker
 export GLASSINE_TRIAL=$T
-run() { sh "/p/sbin/$@" >$W/out 2>&1 </dev/null; echo $?; }
+run() { _t=$1; shift; sh "/p/sbin/$_t" "$@" >$W/out 2>&1 </dev/null; echo $?; }
 conf=$W/deploy.conf; : > $conf; export GLASSINE_DEPLOY_CONF=$conf GLASSINE_DEPLOY_LIB=/p/lib/glassine-state.sh
 refused() { # refused TOOL ARGS: exit 75 with the marker, and not 75 without it
     rm -f $T; _r0=$(run "$@"); : > $T; _r1=$(run "$@"); rm -f $T

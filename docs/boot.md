@@ -245,12 +245,24 @@ What the initramfs does, in this order:
    `/run/glassine/trial` (`kind=bare`, `base=`, `return_min=`) marks it.
 5. The initramfs places, in the tmpfs upper only, an OpenRC service `glassine-trial` (boot
    runlevel) that reboots the machine after `glassine.trial.return` minutes (a plain
-   `reboot`, then `reboot -f` 45 seconds later), and takes the power daemons named by
-   `TRIAL_MASK` (default `glassine-powerd na1-powerd`) out of their runlevels: a suspend
-   is not part of a first trial. A second return does not depend on OpenRC: a process in
-   the new root (started by the initramfs in a chroot, so it outlives the switch_root)
-   runs `reboot -f` two minutes after the service's reboot is due, so a system whose init
-   is stuck still goes back. A hung kernel is the board's watchdog's.
+   `reboot`, then `reboot -f` 45 seconds later). A second return does not depend on
+   OpenRC: a process in the new root (started by the initramfs in a chroot, so it outlives
+   the switch_root) runs `reboot -f` two minutes after the service's reboot is due, so a
+   system whose init is stuck still goes back. A hung kernel is the board's watchdog's.
+   Services that must not run are replaced, in the upper, by ones that do nothing and
+   succeed (so a service that needs one still starts): `glassine-first-start` (it would
+   format), `glassine-powerd` (no suspend in a first trial) and the names in the board's
+   `TRIAL_MASK` (services that would mount or write userdata).
+   The base alone has no account and none of the running system's settings. A launcher
+   may append one more cpio archive to the initramfs, with its files under `trial-state/`
+   (a list it reads from the running system's `/etc`: `passwd`, `group`, `shadow`, SSH keys
+   and host keys, the settings and the runlevel links; no home, no saved Wi-Fi
+   networks). `gr_trial_state` copies those files, one by one, into the tmpfs upper (the
+   archive is built on the device, in memory, and never ships with the initramfs), makes
+   the first desktop account's home empty under `/home` (seeded from `/etc/skel`, owned
+   by it) and appends `network=skipped` and `packs=` to `/etc/glassine/setup.conf`, so
+   the first-run setup has nothing to ask. Without the archive the base's own accounts
+   are all there is.
 6. A trial that cannot start (an unknown kind, no or two bases, a base that is missing, a
    disk that stays writable, a failed mount) logs why and reboots at once. It never waits
    for a host, never opens a shell and never powers off.

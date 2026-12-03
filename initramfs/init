@@ -69,7 +69,7 @@ mkdir -p /dev/pts && mount -t devpts devpts /dev/pts
 log() { echo "<3>glassine-boot: $*" > /dev/kmsg; }
 # The host test's overrides (test/initramfs). Never as PID 1: the kernel puts
 # unknown command line words of the form A=B into PID 1's environment.
-[ $$ = 1 ] && unset GLASSINE_INIT_CMDLINE GLASSINE_INIT_BOARD GLASSINE_INIT_HOOKS GLASSINE_INIT_LIB GLASSINE_INIT_SYSBLOCK GLASSINE_INIT_DEVDIR GLASSINE_INIT_TRIAL_PAD GLASSINE_INIT_TRIAL_REBOOT
+[ $$ = 1 ] && unset GLASSINE_INIT_CMDLINE GLASSINE_INIT_BOARD GLASSINE_INIT_HOOKS GLASSINE_INIT_LIB GLASSINE_INIT_SYSBLOCK GLASSINE_INIT_DEVDIR GLASSINE_INIT_TRIAL_PAD GLASSINE_INIT_TRIAL_REBOOT GLASSINE_INIT_TRIAL_STATE
 CMDF=${GLASSINE_INIT_CMDLINE:-/proc/cmdline}
 SYSBLOCK=${GLASSINE_INIT_SYSBLOCK:-/sys/class/block} DEVDIR=${GLASSINE_INIT_DEVDIR:-/dev}
 BOARD=${GLASSINE_INIT_BOARD:-/etc/glassine-boot/board.conf}
@@ -359,7 +359,7 @@ mount_deployments() {
 # The trial's disks: every disk of the board's storage set read-only at the block
 # layer (force_ro covers its partitions; BLKROSET would not cover a disk that appears
 # later), so nothing the session or its services do can reach a partition: not
-# userdata (a service that mounts it finds it read-only), not boot_b, the recovery
+# userdata (a service that mounts it finds it read-only), not the boot image, the recovery
 # partition, misc or the partition table. Loop, RAM and compressed-RAM disks are the
 # system's own and stay writable. Verified through every disk's and partition's own
 # "ro": 0 = all read-only and at least one real disk, 1 = not (said).
@@ -401,14 +401,15 @@ mount_trial() {
     GR_TRIAL="${GR_TRIAL}return_min=$TR
 "
     trial_inject "$NEWROOT.rw" "$TR"
+    gr_trial_state "$NEWROOT.rw" "${GLASSINE_INIT_TRIAL_STATE:-/trial-state}"
+    rm -rf "${GLASSINE_INIT_TRIAL_STATE:-/trial-state}"
     trial_floor "$NEWROOT" "$TR"
     log "default: trial boot of $GR_BOOTED, back to the daily system after $TR min"
 }
 
 # trial_inject ROOT MIN: into the merged root's tmpfs upper (ROOT = the writable
 # merged view): the service that returns to the daily system after MIN minutes, and
-# the power daemons' runlevel entries removed (a suspend is not part of the first
-# trials: board.conf TRIAL_MASK lists the service names, default the two powerd names).
+# the services that must not run in a trial made to do nothing (below).
 trial_inject() {
     mkdir -p "$1/etc/init.d" "$1/etc/runlevels/boot" || { log "trial: cannot place the return service"; return 0; }
     cat > "$1/etc/init.d/glassine-trial" <<'EOT'
@@ -437,11 +438,15 @@ stop() { return 0; }
 EOT
     chmod 755 "$1/etc/init.d/glassine-trial"
     ln -sf /etc/init.d/glassine-trial "$1/etc/runlevels/boot/glassine-trial"
-    for _tm in ${TRIAL_MASK:-glassine-powerd na1-powerd}; do
-        for _tl in "$1"/etc/runlevels/*; do
-            [ -e "$_tl/$_tm" ] || [ -L "$_tl/$_tm" ] || continue
-            rm -f "$_tl/$_tm" && log "trial: $_tm not started (${_tl##*/})"
-        done
+    # services that must not run in a trial are replaced by ones that do nothing and
+    # succeed (so a service that needs them still starts; taking them out of a runlevel
+    # would not stop that): the first start of an installed system (it would format),
+    # and board.conf TRIAL_MASK: the power daemon (no suspend in a first trial) and
+    # whatever else would mount or write userdata
+    for _tm in glassine-first-start glassine-powerd ${TRIAL_MASK:-}; do
+        [ -e "$1/etc/init.d/$_tm" ] || continue
+        printf '#!/sbin/openrc-run\n# a trial boot: not run\ndescription="not run in a trial boot"\nstart() { return 0; }\nstop() { return 0; }\n' > "$1/etc/init.d/$_tm" &&
+            chmod 755 "$1/etc/init.d/$_tm" && log "trial: $_tm does nothing"
     done
 }
 

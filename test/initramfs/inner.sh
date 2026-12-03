@@ -268,6 +268,7 @@ ok "trial: no fsck, nothing mounted read-write" "! grep -q '^e2fsck' /calls.tria
 ok "trial: glassine.devmode=usb ignored: no listeners, no root shell" "! listens trial && grep -q 'trial: glassine.devmode=usb ignored' /kmsg.trial"
 ok "trial that cannot boot: reboot, never a poweroff, never a wait for a host" "grep -q '^reboot -f' /calls.trial && ! grep -q '^poweroff' /calls.trial && grep -q 'trial boot FAILED before switch_root: rebooting' /kmsg.trial"
 ok "trial: no record read (no hibernate resume, no loader record, no kernel mode)" "! grep -q 'resuming\|loader record\|image .*: ' /kmsg.trial"
+ok "trial: the init places the account state after the stubs and then removes /trial-state (the unit tests are in test/trial)" "grep -q \"gr_trial_state .*TRIAL_STATE:-/trial-state\" /m/initramfs/init && grep -q \"rm -rf .*TRIAL_STATE:-/trial-state\" /m/initramfs/init"
 echo 0 > $TB/mmcblk0boot0/ro
 run trial-rw "$T" /dep.conf
 ok "trial: a disk that stays writable: nothing mounted, reboot" "grep -q 'trial: not read-only: mmcblk0boot0' /kmsg.trial-rw && [ -z \"\$(mounts trial-rw)\" ] && grep -q '^reboot -f' /calls.trial-rw"
