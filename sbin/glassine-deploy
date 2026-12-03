@@ -2265,6 +2265,15 @@ esac
 [ "$NORESTART" = 0 ] || [ "$CMD" = status ] || usage
 # then_restart: the command, then restart (its exit code when it failed)
 then_restart() { [ "$RESTART" = 1 ] || return 0; cleanup; RS_MODE='' cmd_restart; }
+# A kexec trial boot (glassine.trial=, docs/boot.md "Trial boots") keeps nothing: only
+# the commands that read run (status, list, bases); every writer, the
+# restart and the switch included, is refused.
+if [ -e "${GLASSINE_TRIAL:-/run/glassine/trial}" ]; then
+    case "$CMD:$NARG" in
+    status:0|list:0|bases:0) ;;
+    *) echo "glassine-deploy: refused: this is a trial boot (kexec): it keeps nothing; reboot into the normal system first" >&2; exit 75 ;;
+    esac
+fi
 case $CMD:$DEV_WHY in
 init:*|*:) ;;
 status:*) echo "glassine-deploy: $DEV_WHY" >&2 ;;

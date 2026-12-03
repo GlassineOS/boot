@@ -458,6 +458,50 @@ gr_boot_pick() {
     return 1
 }
 
+# gr_trial_id ID: 0 when ID is a base id (the characters of a directory name, no
+# leading dot)
+gr_trial_id() {
+    case $1 in ''|.*|*[!A-Za-z0-9._-]*) return 1 ;; esac
+    return 0
+}
+
+# gr_boot_trial SYSDEV NEWROOT KREL BASE: the boot of a kexec trial (glassine.trial=bare):
+# BASE (a base's id) on a tmpfs upper, and nothing else. The system partition is
+# mounted read-only without a log replay (never read-write, no state lock, no state
+# read or written, no try used, no fsck); userdata is not mounted at all (so /home,
+# /var and /etc are the tmpfs upper's, and nothing the session writes outlives it);
+# no hibernate image looked at or invalidated. The merged root, the locked / and
+# the kernel's module set are those of gr_assemble_bare. Sets GR_BOOTED
+# (bare:<base>: the services that already skip a bare boot skip this one), GR_TRIAL
+# (what gr_carry puts in /run/glassine/trial) and GR_STORAGE. 1 = nothing mounted.
+gr_boot_trial() {
+    GR_BOOTED='' GR_KBOOT='' GR_ONCE='' GR_STORAGE='' GR_TRY='' GR_NOTE='' GR_TRIAL=''
+    gr_trial_id "$4" || { gr_log "trial: '$4' is not a base id"; return 1; }
+    _gr_sm=$2.sys
+    mkdir -p "$_gr_sm" && mount -t btrfs -o ro,rescue=nologreplay "$1" "$_gr_sm" ||
+        { gr_log "trial: cannot mount $1 read-only"; return 1; }
+    if gr_assemble_bare "$_gr_sm" "$4" "$2" "$3"; then
+        # /home and /root too: through the merged root, so they are the tmpfs upper's
+        # (the daily system's come from userdata, which a trial never mounts)
+        for _gr_d in home root; do
+            [ -d "$2.rw/$_gr_d" ] || continue
+            mount --bind "$2.rw/$_gr_d" "$2/$_gr_d" || gr_log "trial: /$_gr_d stays read-only"
+        done
+        GR_BOOTED=bare:$4
+        GR_TRIAL="kind=bare
+base=$4
+"
+        gr_vartmp "$2"
+        GR_STORAGE="vartmp=$GR_VARTMP
+"
+        gr_log "trial: base $4 on a tmpfs upper (the system partition read-only, userdata not mounted)"
+        return 0
+    fi
+    gr_log "trial: base $4 does not assemble"
+    gr_boot_umount "$2"
+    return 1
+}
+
 # gr_pick_soft STATEDIR: gr_pick for a soft start: the same choice and the same
 # failed mark, but the candidate's try is left to gr_carry (GR_TRY, FR-015)
 gr_pick_soft() {
@@ -501,6 +545,8 @@ gr_carry() {
     mount --move "$1.rw" "$_gr_r/root" || return 1
     if mountpoint -q "$1.tmp"; then mkdir -p "$_gr_r/bare" && mount --move "$1.tmp" "$_gr_r/bare" || return 1; fi
     echo "$GR_BOOTED" > "$_gr_r/booted"
+    # a kexec trial boot (gr_boot_trial): the marker the write paths of the tools look for
+    [ -z "${GR_TRIAL:-}" ] || printf '%s' "$GR_TRIAL" > "$_gr_r/trial" || return 1
     echo "${GR_KBOOT:-}" > "$_gr_r/kernel-boot"
     echo "${GR_ONCE:-}" > "$_gr_r/deploy-once"
     printf '%s' "${GR_STORAGE:-}" > "$_gr_r/storage"

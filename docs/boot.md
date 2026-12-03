@@ -46,6 +46,9 @@ refused (no partition taken, no request).
 | `glassine.system=PARTUUID=<uuid>` | the system partition (deployments layout), by its GPT unique partition identity, lower case (compared in lower case). When given, it is used in place of `ROOT_PART`, and a partition of that name with another identity is never taken: a value that isn't `PARTUUID=` and a whole identity, or an identity no partition has, finds no partition, and so does one that two partitions carry (a cloned disk). The initramfs reads a partition's identity from the kernel's uevent (`PARTUUID=`, where the kernel gives it; Linux 6.12 doesn't), else from the disk's primary GPT entry of that partition's number, taken only when the entry's first block is the partition's start. It waits as long as for a name (15 s) |
 | `glassine.userdata=PARTUUID=<uuid>` | userdata, the same way, in place of `USERDATA_PART` |
 | `glassine.deploy.once=<deployment id>` | the one-shot deployment request ([010](../specs/010-uefi-deployments/spec.md) FR-042 to FR-047): start this deployment for this boot only, in place of the pick, with no state written. Only the boot chain adds it, for one start; it is never part of a stored command line. What the initramfs does with it is in "Deployments layout", step 3 |
+| `glassine.trial=bare` | a trial boot ([Trial boots](#trial-boots)): the kernel was started by kexec from the running system to try it. Any other value (an empty one too) is a refused trial |
+| `glassine.trial.base=<base id>` | the base a `bare` trial runs, given once |
+| `glassine.trial.return=<minutes>` | how long the trial runs before it reboots into the daily system (1 or more, default 10) |
 
 In the plain layout the identities are not read: `ROOT_PART` is found by its name.
 The running system's tools that work on the two partitions after the initramfs
@@ -212,6 +215,59 @@ so a plain `ro` would make the whole overlay read-only, `/etc` and `/var` includ
 The test role's staged-image test boot is the kernel trial of step 1 in this layout:
 the plain layout's pending record would be on userdata, which nothing mounts before the
 hibernation step.
+
+## Trial boots
+
+A kernel started by kexec from the running daily system (the launcher is the board's,
+not this repository's) to try the whole userspace on a new kernel. The word
+`glassine.trial=bare` makes the initramfs boot a trial instead of a deployment. A trial is
+one-shot by construction: it keeps nothing and returns to the daily system by itself.
+
+What the initramfs does, in this order:
+
+1. No developer mode (a `glassine.devmode=usb` the command line inherited is ignored), no
+   hibernation resume, no loader record read or written, no deployment pick, no kernel
+   trial record.
+2. Every disk of the board's storage (everything but loop, RAM, compressed-RAM, device-mapper
+   and network block devices) is set read-only at the block layer (`force_ro`; a partition
+   follows its disk), then every disk and partition is read back as read-only. If one is
+   not, or no disk was found, nothing is mounted and the machine reboots. This is the
+   guarantee: a service that mounts userdata finds it read-only, and nothing can write
+   a boot partition, `misc`, the partition table or a state record.
+3. The system partition is mounted read-only without a log replay
+   (`ro,rescue=nologreplay`): no state lock, no fsck, nothing read from `state/`.
+   Userdata is never mounted (no fsck either).
+4. The root is the base named by `glassine.trial.base=` on a tmpfs upper
+   (`gr_boot_trial`, the same assembly as a bare boot), `/` read-only, `/etc`, `/var`,
+   `/usr/local`, `/opt`, `/home` and `/root` writable on the tmpfs upper, the kernel's
+   module set bound read-only. Nothing a session writes outlives it. `/run/glassine/booted`
+   says `bare:<base>`, so the services that already skip a bare boot skip this one, and
+   `/run/glassine/trial` (`kind=bare`, `base=`, `return_min=`) marks it.
+5. The initramfs places, in the tmpfs upper only, an OpenRC service `glassine-trial` (boot
+   runlevel) that reboots the machine after `glassine.trial.return` minutes (a plain
+   `reboot`, then `reboot -f` 45 seconds later), and takes the power daemons named by
+   `TRIAL_MASK` (default `glassine-powerd na1-powerd`) out of their runlevels: a suspend
+   is not part of a first trial. A second return does not depend on OpenRC: a process in
+   the new root (started by the initramfs in a chroot, so it outlives the switch_root)
+   runs `reboot -f` two minutes after the service's reboot is due, so a system whose init
+   is stuck still goes back. A hung kernel is the board's watchdog's.
+6. A trial that cannot start (an unknown kind, no or two bases, a base that is missing, a
+   disk that stays writable, a failed mount) logs why and reboots at once. It never waits
+   for a host, never opens a shell and never powers off.
+
+While `/run/glassine/trial` exists, the tools that write a state or boot record do nothing
+or refuse (exit 75, said on stderr):
+
+| Tool | In a trial |
+|---|---|
+| `glassine-deploy` | `status`, `list` and `bases` read; every other command is refused (the switch, the restart and the accept included) |
+| `glassine-deploy-accept`, `glassine-switch-hook`, `glassine-device-seed` | do nothing (exit 0, so their services do not fail) |
+| `glassine-bootimg` | `status` and `kernels` read; `promote` does nothing; every other word is refused |
+| `glassine-loader-mark` | `has-record`, `can-request` and `restart-check` answer; `healthy` and `shutdown` do nothing; every other word is refused |
+| `glassine-hibernate`, `glassine-loader-update`, `glassine-splash-store`, `glassine-boot-raw` | refused |
+
+The guard is the second layer; the read-only disks are the first. The end of a trial is a
+normal reboot: the tmpfs and the read-only mounts need no shutdown step.
 
 ## Hibernation
 
