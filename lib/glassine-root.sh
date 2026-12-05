@@ -458,6 +458,90 @@ gr_boot_pick() {
     return 1
 }
 
+# gr_trial_id ID: 0 when ID is a base id (the characters of a directory name, no
+# leading dot)
+gr_trial_id() {
+    case $1 in ''|.*|*[!A-Za-z0-9._-]*) return 1 ;; esac
+    return 0
+}
+
+# gr_trial_state ROOT STATE: what a trial boot has of the running system's accounts and
+# settings. STATE is a directory the kernel unpacked from the extra archive the launcher
+# appended to the initramfs (built on the device, in memory, from an explicit list of
+# the live /etc: accounts, SSH keys, settings, the enabled services; never userdata,
+# never saved Wi-Fi networks). ROOT = the merged root's writable view (the tmpfs
+# upper). Files go in one by one (a directory the base has keeps its owner and mode),
+# an existing link or file is replaced, and the account's home is made empty (seeded
+# from /etc/skel) under the tmpfs, owned by it. The first-run setup must not ask
+# anything: setup.conf gets network=skipped and packs= appended (the last line of a key
+# wins) and is made if the system had none. No STATE: nothing, and no desktop account
+# means the setup would run (said). Always returns 0: a trial without it is still a trial.
+gr_trial_state() {
+    [ -d "$2" ] || { gr_log "trial: no account state in the initramfs (the base's own accounts)"; return 0; }
+    _gt_n=0 _gt_l=${TMPDIR:-/tmp}/gr-trial-state.list
+    ( cd "$2" && find . -type d ) > "$_gt_l" || return 0
+    while read -r _gt_d; do mkdir -p "$1/$_gt_d"; done < "$_gt_l"
+    ( cd "$2" && find . ! -type d ) > "$_gt_l" || return 0
+    while read -r _gt_f; do
+        _gt_f=${_gt_f#./}
+        rm -f "$1/$_gt_f"
+        if cp -a "$2/$_gt_f" "$1/$_gt_f"; then _gt_n=$((_gt_n + 1)); else gr_log "trial: cannot place /$_gt_f"; fi
+    done < "$_gt_l"
+    rm -f "$_gt_l"
+    [ ! -d "$1/root/.ssh" ] || chmod 700 "$1/root/.ssh"
+    mkdir -p "$1/etc/glassine"
+    printf '%s\n' '# trial boot: nothing to ask' 'network=skipped' 'packs=' >> "$1/etc/glassine/setup.conf"
+    gr_log "trial: $_gt_n files of the running system's account state placed"
+    _gt_a=$(awk -F: '$3 >= 1000 && $3 < 65534 { print $1 ":" $3 ":" $4 ":" $6; exit }' "$1/etc/passwd" 2>/dev/null)
+    if [ -z "$_gt_a" ]; then gr_log "trial: no desktop account in the carried passwd (the first-run setup will show)"; return 0; fi
+    IFS=: read -r _gt_u _gt_i _gt_g _gt_h <<EOT
+$_gt_a
+EOT
+    case $_gt_h in /home/?*) ;; *) gr_log "trial: the account's home $_gt_h is not under /home: not made"; return 0 ;; esac
+    mkdir -p "$1$_gt_h" && chmod 755 "$1$_gt_h" || return 0
+    [ ! -d "$1/etc/skel" ] || cp -a "$1/etc/skel/." "$1$_gt_h/" 2>/dev/null
+    chown -R "$_gt_i:$_gt_g" "$1$_gt_h"
+    gr_log "trial: $_gt_u's home $_gt_h is empty on the tmpfs (the seeds of /etc/skel)"
+    return 0
+}
+
+# gr_boot_trial SYSDEV NEWROOT KREL BASE: the boot of a kexec trial (glassine.trial=bare):
+# BASE (a base's id) on a tmpfs upper, and nothing else. The system partition is
+# mounted read-only without a log replay (never read-write, no state lock, no state
+# read or written, no try used, no fsck); userdata is not mounted at all (so /home,
+# /var and /etc are the tmpfs upper's, and nothing the session writes outlives it);
+# no hibernate image looked at or invalidated. The merged root, the locked / and
+# the kernel's module set are those of gr_assemble_bare. Sets GR_BOOTED
+# (bare:<base>: the services that already skip a bare boot skip this one), GR_TRIAL
+# (what gr_carry puts in /run/glassine/trial) and GR_STORAGE. 1 = nothing mounted.
+gr_boot_trial() {
+    GR_BOOTED='' GR_KBOOT='' GR_ONCE='' GR_STORAGE='' GR_TRY='' GR_NOTE='' GR_TRIAL=''
+    gr_trial_id "$4" || { gr_log "trial: '$4' is not a base id"; return 1; }
+    _gr_sm=$2.sys
+    mkdir -p "$_gr_sm" && mount -t btrfs -o ro,rescue=nologreplay "$1" "$_gr_sm" ||
+        { gr_log "trial: cannot mount $1 read-only"; return 1; }
+    if gr_assemble_bare "$_gr_sm" "$4" "$2" "$3"; then
+        # /home and /root too: through the merged root, so they are the tmpfs upper's
+        # (the daily system's come from userdata, which a trial never mounts)
+        for _gr_d in home root; do
+            [ -d "$2.rw/$_gr_d" ] || continue
+            mount --bind "$2.rw/$_gr_d" "$2/$_gr_d" || gr_log "trial: /$_gr_d stays read-only"
+        done
+        GR_BOOTED=bare:$4
+        GR_TRIAL="kind=bare
+base=$4
+"
+        gr_vartmp "$2"
+        GR_STORAGE="vartmp=$GR_VARTMP
+"
+        gr_log "trial: base $4 on a tmpfs upper (the system partition read-only, userdata not mounted)"
+        return 0
+    fi
+    gr_log "trial: base $4 does not assemble"
+    gr_boot_umount "$2"
+    return 1
+}
+
 # gr_pick_soft STATEDIR: gr_pick for a soft start: the same choice and the same
 # failed mark, but the candidate's try is left to gr_carry (GR_TRY, FR-015)
 gr_pick_soft() {
@@ -501,6 +585,8 @@ gr_carry() {
     mount --move "$1.rw" "$_gr_r/root" || return 1
     if mountpoint -q "$1.tmp"; then mkdir -p "$_gr_r/bare" && mount --move "$1.tmp" "$_gr_r/bare" || return 1; fi
     echo "$GR_BOOTED" > "$_gr_r/booted"
+    # a kexec trial boot (gr_boot_trial): the marker the write paths of the tools look for
+    [ -z "${GR_TRIAL:-}" ] || printf '%s' "$GR_TRIAL" > "$_gr_r/trial" || return 1
     echo "${GR_KBOOT:-}" > "$_gr_r/kernel-boot"
     echo "${GR_ONCE:-}" > "$_gr_r/deploy-once"
     printf '%s' "${GR_STORAGE:-}" > "$_gr_r/storage"
