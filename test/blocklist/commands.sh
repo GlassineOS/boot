@@ -1,8 +1,12 @@
 #!/bin/sh
 # Host test of glassine-bootimg with HANDOFF=blocklist (specs/005, phase 2): real
 # ext4 userdata and a real slot on loop devices, a size-limited system partition,
-# and the simulated bootloader reader standing in for the bootloader. A trial is
-# what the reader, the initramfs (tries=0) and the next boot's promote leave.
+# a raw boot partition (a file with the region table, a loader and the loader's
+# record, by glassine-boot-raw and test/bootraw/raw_model.py), and the simulated
+# bootloader reader. The loader's part of a trial is played from the record: it
+# takes `request=trial` (clears it, started=<trial>), answers set:<trial> with
+# trial_rec, and the reader boots what the answer names. A trial is what that, the
+# initramfs (tries=0) and the next boot's promote leave.
 set -u
 W=/c; mkdir -p $W && mount -t tmpfs -o size=128m tmpfs $W
 B=/p/sbin/glassine-bootimg
@@ -21,19 +25,21 @@ mkdir -p $W/ud $SYS; mount -t ext4 "$UD" $W/ud || { echo "FAIL cannot mount user
 mount -t tmpfs -o size=24m tmpfs $SYS || { echo "FAIL cannot mount the system partition"; exit 1; }
 truncate -s 8M $W/slot.img; loop $W/slot.img; SLOT=$LOOP
 REC=$(( (8 * 1024 * 1024 - 65536) / 4096 ))
-mkdir -p $W/run $W/rundir $W/modes/pon $W/ps/bat $W/plain $W/empty
+mkdir -p $W/run $W/rundir $W/ps/bat $W/plain $W/empty
 head -c 1048576 /dev/urandom > $W/abl
-echo 'bootloader recovery blocklist' > $W/modes/pon/reboot_modes
+BOOTIMG=$W/ud/boot.img      # on userdata's ext4: chattr +i makes it unwritable
+M="python3 /p/test/bootraw/raw_model.py"; RAW="sh /p/sbin/glassine-boot-raw"; GB=/p/test/bootpart/golden
+head -c 4096 /dev/urandom > $W/ldr.efi
 echo Battery > $W/ps/bat/type; echo 80 > $W/ps/bat/capacity
 . /p/lib/glassine-state.sh
 export GLASSINE_BI_SYSTEM=$SYS GLASSINE_BI_LIB=/p/lib GLASSINE_DEPLOY_CONF=$W/none GLASSINE_BI_BOARD=$W/board.conf \
     GLASSINE_BI_DEFAULT_DEV=$SLOT GLASSINE_BI_RECORD_DEV=$SLOT GLASSINE_BI_USERDATA_DEV=$UD GLASSINE_BI_USERDATA_MNT=$W/ud \
-    GLASSINE_BI_ABL_DEV=$W/abl GLASSINE_BI_BLOCKLIST=/p/lib/glassine-blocklist GLASSINE_BI_REBOOT_MODES=$W/modes \
+    GLASSINE_BI_ABL_DEV=$W/abl GLASSINE_BI_BLOCKLIST=/p/lib/glassine-blocklist GLASSINE_BI_BOOTPART_DEV=$BOOTIMG \
     GLASSINE_POWER_SUPPLY=$W/ps GLASSINE_BI_CMDLINE=$W/cmdline GLASSINE_BI_PACK=/p/lib/glassine-bootimg-pack \
     GLASSINE_BI_LOG=$W/log GLASSINE_BI_TMP=$W/run GLASSINE_BI_NOREBOOT=1 GLASSINE_BI_TEST=1 GLASSINE_BI_RUN_DIR=$W/rundir \
     GLASSINE_BI_UNAME=7.1.0-a GLASSINE_BI_MOUNTS=$W/mounts
 ABLSHA=$(sha256sum < $W/abl | cut -d' ' -f1)
-sed -e 's/^ROOT_LAYOUT=.*/ROOT_LAYOUT=deployments/' -e 's/^HANDOFF=.*/HANDOFF=blocklist/' -e 's/^DEVICE=.*/DEVICE=dev1/' \
+sed -e 's/^ROOT_LAYOUT=.*/ROOT_LAYOUT=deployments/' -e 's/^HANDOFF=.*/HANDOFF=blocklist/' -e 's/^BOOT_FORM=.*/BOOT_FORM=raw/' -e 's/^DEVICE=.*/DEVICE=dev1/' \
     -e 's/^PART_SIZE=.*/PART_SIZE=8388608/' -e "s/^BLOCKLIST_ABL_SHA256=.*/BLOCKLIST_ABL_SHA256=$ABLSHA/" /p/conf/board.conf.example > $W/board.conf
 cp $W/board.conf $W/board.good
 bset() { sed -i "s#^$1=.*#$1=$2#" $W/board.conf; }
@@ -48,7 +54,7 @@ mkrel() {
     printf 'format=1\nrelease=%s\nprovides=btrfs overlayfs\n' "$1" > $SYS/modules/$1/kernel.manifest
 }
 mkrel 6.0.0-old; mkrel 7.1.0-a; mkrel 7.1.0-b
-echo 'dtb reboot-mode mode-blocklist' > $SYS/boot/dtb/dev1@aaaa.dtb; echo 'dtb without the mode' > $SYS/boot/dtb/dev1@bbbb.dtb
+echo 'dtb one' > $SYS/boot/dtb/dev1@aaaa.dtb
 echo initramfs-c1 > $SYS/boot/initramfs/c1.cpio.gz; printf 'format=1\ncommit=c1\nneeds=btrfs\n' > $SYS/boot/initramfs/c1.manifest
 echo version=1 > $SYS/state/format; printf 'current=d1\n' > $SYS/state/deploy
 OLDID=$(python3 /p/lib/glassine-bootimg-pack $W/board.conf $SYS/modules/6.0.0-old/Image.gz $SYS/boot/dtb/dev1@aaaa.dtb \
@@ -65,20 +71,40 @@ recid() { readrec > $W/r; python3 /p/lib/glassine-blocklist decode $W/r | sed -n
 noperm() { lsattr "$1" | cut -d' ' -f1 | grep -q i; }
 # wipe userdata's kernel directory, as a format of userdata would
 wipe_ud() { for f in "${UDK:?}"/*.img; do [ -e "$f" ] || continue; chattr -i "$f"; rm -f "$f"; done; }
+# newboot: a raw boot partition as the installer leaves it, for a parent: the table, a
+# loader, the golden slots with no default set (the parent's baseline)
+newboot() {
+    chattr -i $BOOTIMG 2>/dev/null; rm -f $BOOTIMG; truncate -s 16M $BOOTIMG
+    $RAW init $BOOTIMG >/dev/null 2>&1 && $RAW loader $BOOTIMG $W/ldr.efi >/dev/null 2>&1 &&
+        $M seed $BOOTIMG $GB/loader.a $GB/loader.b && $M next $BOOTIMG default= default_rec= recovery= recovery_rec=
+}
+# lrec KEY: the loader record in use; lslots: "<slot> <seq> <both valid>"
+lrec() { $M item $BOOTIMG record | sed -n "s/^$1=//p"; }
+lslots() { $M item $BOOTIMG record | head -n 1; }
+# loader: what the loader does at a start: a request=trial taken (cleared before the answer,
+# started=<trial>, uncounted) and answered set:<trial> with trial_rec; the answer in $W/answer
+loader() {
+    rm -f $W/answer
+    [ "$(lslots | cut -d' ' -f3)" = 1 ] && [ "$(lrec request)" = trial ] && [ -n "$(lrec trial)" ] || return 1
+    t=$(lrec trial); r=$(lrec trial_rec)
+    $M next $BOOTIMG request= started=$t started_why=request && echo "$t $r" > $W/answer
+}
 fresh() {
     wipe_ud; rm -f "${BI:?}"/* "${SYS:?}"/fill
     printf 'current=6.0.0-old\n' > $K; cp $W/board.good $W/board.conf
     dd if=/dev/zero of=$SLOT bs=4096 count=2048 conv=notrunc,fsync 2>/dev/null
     dd if=$W/old.img of=$SLOT bs=4096 conv=notrunc,fsync 2>/dev/null
     echo d1 > $W/rundir/booted; echo 80 > $W/ps/bat/capacity
-    echo 'bootloader recovery blocklist' > $W/modes/pon/reboot_modes
+    newboot
     unset GLASSINE_BI_AFTER_BODY GLASSINE_BI_AFTER_RECORD
     boot $OLDID
 }
 install() { $B install "${1:-7.1.0-a}" --dtb dev1@aaaa --initramfs c1 >/dev/null 2>$W/err; }
 cid() { kv candidate_img; }
 reader_ok() { $READER $SLOT $UD $W/o >/dev/null && [ "$(sha256sum < $W/o | cut -d' ' -f1)" = "$(gs_kv $BI/$1.manifest sha256)" ]; }
-nothing() { [ -z "$(kv candidate)" ] && [ "$(recid)" = none ] && oldslot; }
+# answered ID: the loader's answer names ID, with the image's sha256 as set_rec, and the reader boots it
+answered() { [ "$(cat $W/answer 2>/dev/null)" = "$1 $(gs_kv $BI/$1.manifest sha256)" ] && reader_ok $1; }
+nothing() { [ -z "$(kv candidate)" ] && [ "$(recid)" = none ] && oldslot && [ -z "$(lrec trial)" ] && [ -z "$(lrec request)" ]; }
 export GLASSINE_BI_HEALTH=true
 
 echo "--- install's refusals"
@@ -86,10 +112,12 @@ fresh; bset BLOCKLIST_ABL_SHA256 deadbeef
 ok "a bootloader not known to read the record: refused" "! install && grep -q 'not one known' $W/err && nothing"
 fresh; bset BLOCKLIST_ABL_SHA256 ""
 ok "no known bootloader at all: refused" "! install && grep -q 'no bootloader build' $W/err && nothing"
-fresh; echo 'bootloader recovery' > $W/modes/pon/reboot_modes
-ok "the running kernel has no reboot mode for it: refused" "! install && grep -q 'no reboot mode' $W/err && nothing"
-fresh
-ok "the candidate's device tree has no mode-blocklist: refused" "! $B install 7.1.0-a --dtb dev1@bbbb --initramfs c1 >/dev/null 2>$W/err && grep -q 'no mode-blocklist' $W/err && nothing"
+fresh; $RAW clear $BOOTIMG loader >/dev/null 2>&1
+ok "the boot partition holds no loader: refused, nothing written" "! install && grep -q 'holds no loader' $W/err && nothing"
+fresh; dd if=/dev/zero of=$BOOTIMG bs=1M count=1 conv=notrunc 2>/dev/null
+ok "the boot partition has no region table: refused" "! install && grep -q 'boot partition' $W/err && nothing"
+fresh; bset BOOT_FORM ""
+ok "BOOT_FORM empty: refused, it says the trial needs the loader" "! install && grep -q 'BOOT_FORM=raw' $W/err && [ -z \"\$(kv candidate)\" ] && [ \"\$(recid)\" = none ]"
 fresh; echo bare:b1 > $W/rundir/booted
 ok "a bare boot: refused" "! install && grep -q 'bare boot' $W/err && nothing"
 fresh
@@ -113,49 +141,65 @@ ok "... no copy on the system partition yet" "[ ! -e $BI/$ID.img ] && [ -f $BI/$
 ok "... the record names it" "[ \"\$(recid)\" = $ID ]"
 ok "... the default image is untouched" "oldslot"
 ok "... the simulated reader returns exactly the image" "reader_ok $ID"
+ok "... the loader record names it as the trial, trial_rec = the image's sha256 = the manifest's set_rec, no request" "[ \"\$(lrec trial)\" = $ID ] && [ \"\$(lrec trial_rec)\" = \"\$(gs_kv $BI/$ID.manifest sha256)\" ] && [ \"\$(gs_kv $BI/$ID.manifest set_rec)\" = \"\$(lrec trial_rec)\" ] && [ -z \"\$(lrec request)\" ] && [ \"\$(lslots | cut -d' ' -f3)\" = 1 ]"
+ok "... the record's checksum field is the trial_rec in hex" "readrec > $W/r && [ \"\$(python3 -c \"import sys;print(open('$W/r','rb').read()[72:104].hex())\")\" = \"\$(lrec trial_rec)\" ]"
 install 7.1.0-b; IB=$(cid)
-ok "a new install replaces the candidate: its record, its file" "[ \"\$(recid)\" = $IB ] && [ ! -e $UDK/$ID.img ] && reader_ok $IB"
+ok "a new install replaces the candidate: its record, its file, its trial" "[ \"\$(recid)\" = $IB ] && [ ! -e $UDK/$ID.img ] && reader_ok $IB && [ \"\$(lrec trial)\" = $IB ]"
+fresh; chattr +i $BOOTIMG
+ok "the loader record can't be written: no candidate, the block-list record cleared again, the default image untouched" "! install && grep -q 'loader record could not be written' $W/err && [ -z \"\$(kv candidate)\" ] && [ \"\$(recid)\" = none ] && oldslot"
+chattr -i $BOOTIMG
 
 echo "--- reboot-test"
 fresh; install; ID=$(cid)
 cat > $W/rc <<RC
 #!/bin/sh
-echo "\$1" > $W/reason
+echo "reboot \$#" > $W/rebooted
 RC
-chmod +x $W/rc
-ok "reboot-test: requested set, the reboot asked with the board's reason" "GLASSINE_BI_NOREBOOT= GLASSINE_BI_REBOOT_CLEAN=$W/rc $B reboot-test >/dev/null 2>&1 && [ \"\$(kv requested)\" = $ID ] && [ \"\$(cat $W/reason)\" = blocklist ]"
+chmod +x $W/rc; rm -f $W/rebooted
+ok "reboot-test: requested set, request=trial in both slots, a plain reboot with no reason" "GLASSINE_BI_NOREBOOT= GLASSINE_BI_REBOOT_CLEAN=$W/rc $B reboot-test >/dev/null 2>&1; [ \"\$(kv requested)\" = $ID ] && [ \"\$(lrec request)\" = trial ] && [ \"\$(lslots | cut -d' ' -f3)\" = 1 ] && [ \"\$(cat $W/rebooted)\" = 'reboot 0' ] && [ \"\$(lrec trial)\" = $ID ]"
+ok "... the loader takes the request and answers the candidate with its checksum, the reader boots it" "loader && answered $ID && [ -z \"\$(lrec request)\" ] && [ \"\$(lrec started_why)\" = request ] && [ \"\$(lrec unmarked)\" = 0 ] && [ \"\$(lrec trial)\" = $ID ]"
 gs_update $K requested=; boot $ID
 ok "during the trial: refused" "! $B reboot-test 2>$W/err && grep -q 'trial boot already' $W/err"
-boot $OLDID; echo 10 > $W/ps/bat/capacity
-ok "below the battery rule: refused" "! $B reboot-test 2>$W/err && grep -q 'below 30' $W/err && [ -z \"\$(kv requested)\" ]"
+fresh; install; ID=$(cid); echo 10 > $W/ps/bat/capacity
+ok "below the battery rule: refused, no request" "! $B reboot-test 2>$W/err && grep -q 'below 30' $W/err && [ -z \"\$(kv requested)\" ] && [ -z \"\$(lrec request)\" ]"
 mkdir -p $W/ps/ac; echo Mains > $W/ps/ac/type; echo 1 > $W/ps/ac/online
-ok "... a charger is enough" "$B reboot-test 2>/dev/null && [ \"\$(kv requested)\" = $ID ]"
+ok "... a charger is enough" "$B reboot-test 2>/dev/null && [ \"\$(kv requested)\" = $ID ] && [ \"\$(lrec request)\" = trial ]"
 gs_update $K requested=; rm -f $W/ps/ac/type $W/ps/ac/online; rmdir $W/ps/ac; echo 80 > $W/ps/bat/capacity
 rm -f $W/run/glassine-bootimg.requested
-echo 'bootloader recovery' > $W/modes/pon/reboot_modes
-ok "the running kernel no longer lists the mode: refused" "! $B reboot-test 2>$W/err && grep -q 'no reboot mode' $W/err"
-echo 'bootloader recovery blocklist' > $W/modes/pon/reboot_modes
+$M next $BOOTIMG request=
+ok "the trial missing from the loader record: written again from the manifest" "$M next $BOOTIMG trial= trial_rec= && $B reboot-test 2>/dev/null && [ \"\$(lrec trial)\" = $ID ] && [ \"\$(lrec trial_rec)\" = \"\$(gs_kv $BI/$ID.manifest sha256)\" ] && [ \"\$(lrec request)\" = trial ]"
+fresh; install; ID=$(cid); $M next $BOOTIMG request=
 cp $UDK/$ID.img $UDK/$ID.new; sync; chattr -i $UDK/$ID.img; mv -f $UDK/$ID.new $UDK/$ID.img; sync; chattr +i $UDK/$ID.img
-ok "the file's blocks moved: refused, and it names install" "! $B reboot-test 2>$W/err && grep -q 'no longer has the blocks' $W/err && grep -q 'install again' $W/err && [ -z \"\$(kv requested)\" ]"
+ok "the file's blocks moved: refused, it names install, no request" "! $B reboot-test 2>$W/err && grep -q 'no longer has the blocks' $W/err && grep -q 'install again' $W/err && [ -z \"\$(kv requested)\" ] && [ -z \"\$(lrec request)\" ]"
 fresh; install; ID=$(cid)
 FIRST=$(python3 /p/lib/glassine-blocklist map $UDK/$ID.img | head -n 1 | cut -d' ' -f1)
 printf X | dd of=$UD bs=4096 seek=$FIRST conv=notrunc,fsync 2>/dev/null
-ok "the file's blocks hold something else: refused" "! $B reboot-test 2>$W/err && grep -q \"don't hold the image\" $W/err"
+ok "the file's blocks hold something else: refused" "! $B reboot-test 2>$W/err && grep -q \"don't hold the image\" $W/err && [ -z \"\$(lrec request)\" ]"
 fresh; install; ID=$(cid)
 readrec > $W/r; { head -c 100 $W/r; head -c 3996 /dev/zero; } > $W/torn
 dd if=$W/torn of=$SLOT bs=4096 seek=$REC count=1 conv=notrunc,fsync 2>/dev/null
 ok "a torn record: refused" "! $B reboot-test 2>$W/err && grep -q 'install again' $W/err"
+fresh; install; ID=$(cid); $RAW clear $BOOTIMG loader >/dev/null 2>&1
+ok "no loader in the boot partition any more: refused, no request (the parent would boot its baseline)" "! $B reboot-test 2>$W/err && grep -q 'holds no loader' $W/err && [ -z \"\$(lrec request)\" ] && [ -z \"\$(kv requested)\" ]"
+fresh; install; ID=$(cid); chattr +i $BOOTIMG
+ok "the request can't be written: refused, nothing requested, requested taken back" "! $B reboot-test 2>$W/err && grep -q 'request could not be written' $W/err && [ -z \"\$(kv requested)\" ] && [ -z \"\$(lrec request)\" ]"
+chattr -i $BOOTIMG
+fresh; install; ID=$(cid); rm -f $W/rebooted
+printf '#!/bin/sh\nexit 1\n' > $W/rcfail; chmod +x $W/rcfail
+ok "the reboot doesn't start: the request and requested are taken back" "! GLASSINE_BI_NOREBOOT= GLASSINE_BI_REBOOT_CLEAN=$W/rcfail $B reboot-test >/dev/null 2>&1; [ -z \"\$(lrec request)\" ] && [ -z \"\$(kv requested)\" ] && [ \"\$(lrec trial)\" = $ID ] && [ \"\$(lslots | cut -d' ' -f3)\" = 1 ]"
+fresh; install; ID=$(cid)
+ok "one slot of the loader record not valid when the request is made: both hold it afterwards" "dd if=/dev/zero of=$BOOTIMG bs=16384 seek=\$((65536 / 16384 + 1)) count=1 conv=notrunc 2>/dev/null; $B reboot-test 2>/dev/null; [ \"\$(lrec request)\" = trial ] && [ \"\$(lslots | cut -d' ' -f3)\" = 1 ] && [ \"\$(lrec trial)\" = $ID ]"
 
 echo "--- the generic trial scenarios, through the simulated reader"
-scen() { fresh; install; ID=$(cid); $B reboot-test >/dev/null 2>&1; reader_ok $ID; }
+scen() { fresh; install; ID=$(cid); $B reboot-test >/dev/null 2>&1; loader; answered $ID; }
 scen; ok "boot fails (never reaches the initramfs): the reader had it" "reader_ok $ID"
 boot $OLDID
 ok "... the next boot's promote fails it, no-boot, no manual step" "$B promote 2>/dev/null && [ \"\$(kv failed_img)\" = $ID ] && [ \"\$(gs_kv $BI/$ID.manifest reason)\" = no-boot ] && [ -z \"\$(kv candidate)\" ]"
-ok "... the record is gone, the default boot is the old kernel, the file kept" "[ \"\$(recid)\" = none ] && oldslot && [ -f $UDK/$ID.img ] && ! $READER $SLOT $UD $W/o >/dev/null"
+ok "... the record and the loader's trial are gone, the default boot is the old kernel, the file kept" "[ \"\$(recid)\" = none ] && [ -z \"\$(lrec trial)\" ] && [ -z \"\$(lrec request)\" ] && oldslot && [ -f $UDK/$ID.img ] && ! $READER $SLOT $UD $W/o >/dev/null"
 scen; try; boot $OLDID
-ok "hangs after the initramfs took the try: no-verdict, the record gone" "$B promote 2>/dev/null && [ \"\$(gs_kv $BI/$ID.manifest reason)\" = no-verdict ] && [ \"\$(recid)\" = none ] && oldslot"
+ok "hangs after the initramfs took the try: no-verdict, the record and the trial gone" "$B promote 2>/dev/null && [ \"\$(gs_kv $BI/$ID.manifest reason)\" = no-verdict ] && [ \"\$(recid)\" = none ] && [ -z \"\$(lrec trial)\" ] && oldslot"
 scen; try; boot $ID
-ok "fails its health check: failed with the reason, the record gone" "GLASSINE_BI_HEALTH='echo sick; false' $B promote 2>/dev/null && [ \"\$(gs_kv $BI/$ID.manifest reason)\" = 'health: sick' ] && [ \"\$(recid)\" = none ] && oldslot"
+ok "fails its health check: failed with the reason, the record and the trial gone" "GLASSINE_BI_HEALTH='echo sick; false' $B promote 2>/dev/null && [ \"\$(gs_kv $BI/$ID.manifest reason)\" = 'health: sick' ] && [ \"\$(recid)\" = none ] && [ -z \"\$(lrec trial)\" ] && oldslot"
 
 echo "--- the hand-off verdict"
 scen; boot $OLDID; FIRST=$(python3 /p/lib/glassine-blocklist map $UDK/$ID.img | head -n 1 | cut -d' ' -f1)
