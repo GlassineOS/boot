@@ -20,7 +20,8 @@
 # TEST_DEV, a spare slot the bootloader boots once when asked (never the
 # recovery partition, FR-008); empty: kernel updates are paused; blocklist: the
 # bootloader reads the candidate from an immutable file on userdata, through a
-# record in the default slot (docs/blocklist.md, specs/005). With it, userdata
+# record in the default slot, and the trial is the loader's request in the loader
+# record (BOOT_FORM=raw; docs/blocklist.md, specs/005). With it, userdata
 # holds what the bootloader reads (candidate_img, failed_img), and state/bootimg
 # what can go back into the default slot (current_img, previous_img, writing).
 #
@@ -66,8 +67,10 @@ GK_KEYS='current previous current_img previous_img candidate candidate_img tries
 # also in state/kernel, not printed by status: deferred_dtb, deferred_initramfs
 HANDOFF=${HANDOFF:-} DEVICE=${DEVICE:-}
 # the block-list hand-off; test hooks: GLASSINE_BI_RECORD_DEV, _USERDATA_DEV,
-# _USERDATA_MNT, _ABL_DEV, _BLOCKLIST, _REBOOT_MODES, GLASSINE_POWER_SUPPLY
-BLOCKLIST_RECORD_PART=${BLOCKLIST_RECORD_PART:-} BLOCKLIST_REBOOT_REASON=${BLOCKLIST_REBOOT_REASON:-}
+# _USERDATA_MNT, _ABL_DEV, _BLOCKLIST, GLASSINE_POWER_SUPPLY, and gp_open's
+# (GLASSINE_BI_BOOTPART_DEV: the raw boot partition)
+BOOT_FORM=${BOOT_FORM:-}
+BLOCKLIST_RECORD_PART=${BLOCKLIST_RECORD_PART:-}
 BLOCKLIST_ABL_PART=${BLOCKLIST_ABL_PART:-} BLOCKLIST_ABL_SHA256=${BLOCKLIST_ABL_SHA256:-}
 USERDATA_PART=${USERDATA_PART:-} USERDATA_PREFIX=${USERDATA_PREFIX:-media/glassine}
 SWITCH_MIN_CAPACITY=${SWITCH_MIN_CAPACITY:-30}
@@ -90,7 +93,6 @@ GK_UDMNT=${GLASSINE_BI_USERDATA_MNT:-${USERDATA_MNT:-/run/glassine/userdata}}
 GK_BLK=$GK_UDMNT/$USERDATA_PREFIX/kernel
 GK_ABLDEV=${GLASSINE_BI_ABL_DEV:-/dev/disk/by-partlabel/$BLOCKLIST_ABL_PART}
 GK_BLTOOL=${GLASSINE_BI_BLOCKLIST:-/usr/lib/glassine-bootimg/glassine-blocklist}
-GK_MODES=${GLASSINE_BI_REBOOT_MODES:-/sys/class/reboot-mode}
 GK_PSDIR=${GLASSINE_POWER_SUPPLY:-/sys/class/power_supply}
 GK_SEED=${GLASSINE_BI_DEVICE_SEED:-/run/glassine/device}
 BOOT_PART=${BOOT_PART:-glassine-boot}
@@ -158,9 +160,9 @@ gk_handoff() {
 # gk_bl_handoff: the board's keys for the block-list hand-off are coherent
 gk_bl_handoff() {
     [ -n "$DEFDEV" ] || die "no DEFAULT_DEV in $BOARD"
-    [ -n "$BLOCKLIST_REBOOT_REASON" ] || die "no BLOCKLIST_REBOOT_REASON in $BOARD"
     [ -n "$(readlink -f "$GK_BLDEV")" ] && [ "$(readlink -f "$GK_BLDEV")" = "$(readlink -f "$DEFDEV")" ] ||
         die "BLOCKLIST_RECORD_PART in $BOARD is not the default slot"
+    [ "$BOOT_FORM" = raw ] || die "HANDOFF=blocklist needs BOOT_FORM=raw in $BOARD (the trial is the loader's request)"
 }
 
 # --- reading and writing slots -----------------------------------------------
@@ -306,19 +308,23 @@ gk_bl_clear() {
     return "$_rzr"
 }
 
-# gk_bl_settle: no record of anything but the candidate (FR-010). A failed
-# clear is logged and goes on: without the reboot reason, the record is never read.
+# gk_bl_clear_all: no block-list record and no loader trial or request. The
+# loader's keys go first (a request must not outlive the record it asks for); a
+# loader record that can't be cleared is logged and doesn't decide the result,
+# the block-list record's clear does.
+gk_bl_clear_all() {
+    gk_lr_clear || :
+    gk_bl_clear "$DEFDEV"
+}
+
+# gk_bl_settle: no record of anything but the candidate (FR-010), and with it
+# no loader trial or request. A failed clear is logged and goes on.
 gk_bl_settle() {
     _rs=$(gk_bl_id "$DEFDEV") || return 0
     [ "$_rs" != none ] && [ "$_rs" != "$(k candidate_img)" ] || return 0
-    if gk_bl_clear "$DEFDEV"; then log "the record of image $_rs is cleared"
-    else log "the record of image $_rs could not be cleared (harmless: nothing sets the reboot reason for it)"
+    if gk_bl_clear_all; then log "the record of image $_rs is cleared"
+    else log "the record of image $_rs could not be cleared (harmless without a loader request)"
     fi
-}
-
-# gk_bl_mode: the running kernel can write this hand-off's reboot reason
-gk_bl_mode() {
-    cat "$GK_MODES"/*/reboot_modes 2>/dev/null | tr ' ' '\n' | grep -qx "$BLOCKLIST_REBOOT_REASON"
 }
 
 # gk_power_ok: a charger online, or a battery at SWITCH_MIN_CAPACITY or more
@@ -338,7 +344,73 @@ gk_power_ok() {
     [ "$_bat" -ge "$SWITCH_MIN_CAPACITY" ]
 }
 
-# gk_bl_checks DTB: what a real install needs (FR-005), before anything changes
+# --- the loader record of the block-list hand-off (docs/blocklist.md, "The trial") --
+# The raw boot partition, opened as the uefi hand-off opens its boot partition
+# (gk_ue_mount, kind raw); every write is gp_write: the other slot, seq + 1,
+# flushed, read back.
+
+# gk_lr_ready CMD: the loader can take a trial and its request: the board's
+# form is raw, the record in use can be read, and the region `loader` holds a
+# valid loader (else the parent would boot its baseline and leave the request).
+# CMD refused (die) otherwise.
+gk_lr_ready() {
+    gk_ue_mount || die "$1: the loader record's partition can't be opened; nothing changed"
+    gk_ue_in_use "$1"
+    _lt=$TMP/glassine-bootimg.ldr.$$
+    if ! gr_item loader "$_lt"; then
+        rm -f "${_lt:?}"; die "$1: the boot partition holds no loader ($GR_WHY): the parent would not act on a request; nothing changed"
+    fi
+    rm -f "${_lt:?}"
+}
+
+# gk_lr_settle KEY=VALUE...: the loader record written with the changes, then
+# once more, so both slots are valid and hold them. 1 = a write failed (GP_WHY).
+gk_lr_settle() {
+    gp_write "$GK_BP" "$@" && gp_write "$GK_BP" && gp_in_use "$GK_BP" && [ "$GP_BOTH" = 1 ]
+}
+
+# gk_lr_trial ID SHA: the candidate named as the trial (trial_rec is the
+# image's sha256, the block-list record's checksum), and an old request taken
+# out. 1 = not written (GP_WHY).
+gk_lr_trial() {
+    gk_ue_mount && gp_in_use "$GK_BP" || return 1
+    _ct=''; [ "$(gp_get "$GP_REC" request)" != trial ] || _ct=request=
+    # shellcheck disable=SC2086  # one KEY= word or none
+    gk_lr_settle "trial=$1" "trial_rec=$2" $_ct &&
+        [ "$(gp_get "$GP_REC" trial)" = "$1" ] && [ "$(gp_get "$GP_REC" trial_rec)" = "$2" ]
+}
+
+# gk_lr_clear: no trial and no request in the loader record (written only when
+# there is one). Logged, with what stays, when it can't be: a request that is
+# left starts the block-list record's image once. 0 = clear.
+gk_lr_clear() {
+    gk_ue_mount && gp_in_use "$GK_BP" || { log "the loader record can't be read (${GP_WHY:-not mounted}): its trial or request may stay"; return 1; }
+    [ -n "$(gp_get "$GP_REC" trial)$(gp_get "$GP_REC" trial_rec)$(gp_get "$GP_REC" request)" ] || return 0
+    _cr=''; [ "$(gp_get "$GP_REC" request)" != trial ] || _cr=request=
+    # the request first, alone: nothing may ask for a record about to go
+    if [ -n "$_cr" ] && ! gp_write "$GK_BP" request=; then
+        log "the loader record's request=trial could not be taken back ($GP_WHY): the next start boots the block-list record's image once"
+        return 1
+    fi
+    gk_lr_settle trial= trial_rec= || { log "the loader record's trial could not be cleared ($GP_WHY): harmless without a request"; return 1; }
+}
+
+# gk_lr_request ID SHA: request=trial, last and alone, twice (both slots hold
+# it); the record must name ID as the trial. 1 = not requested (GP_WHY), the
+# request taken back where it was written.
+gk_lr_request() {
+    gk_ue_mount && gp_in_use "$GK_BP" || return 1
+    if [ "$(gp_get "$GP_REC" trial)" != "$1" ] || [ "$(gp_get "$GP_REC" trial_rec)" != "$2" ]; then
+        gp_write "$GK_BP" "trial=$1" "trial_rec=$2" || return 1
+    fi
+    if ! gk_lr_settle request=trial || [ "$(gp_get "$GP_REC" request)" != trial ]; then
+        [ -n "${GP_WHY:-}" ] || GP_WHY="the record in use doesn't hold the request"
+        gp_write "$GK_BP" request= >/dev/null 2>&1
+        return 1
+    fi
+}
+
+# gk_bl_checks: what a real install needs (FR-005), before anything changes
 gk_bl_checks() {
     case $(cat "$GK_RUN/booted" 2>/dev/null) in
     bare:*) die "install: this is a bare boot: userdata isn't in use" ;;
@@ -350,8 +422,7 @@ gk_bl_checks() {
     *" ${_as:-unreadable} "*) ;;
     *) die "install: this bootloader (${_as:-unreadable}) is not one known to read the record" ;;
     esac
-    gk_bl_mode || die "install: the running kernel has no reboot mode '$BLOCKLIST_REBOOT_REASON'"
-    grep -aqF "mode-$BLOCKLIST_REBOOT_REASON" "$1" || die "install: the candidate's device tree has no mode-$BLOCKLIST_REBOOT_REASON"
+    gk_lr_ready install
     mkdir -p "$GK_BLK" || die "install: cannot create $GK_BLK"
     _be=$(python3 "$GK_BLTOOL" check-fs "$GK_BLK" 2>&1) || die "install: $_be"
     _bs=$(gk_devsize "$DEFDEV")
@@ -491,7 +562,8 @@ gk_part_uuid() { gp_part_uuid "$1"; }
 # GK_BP its top level. 1 = not mounted (logged).
 gk_ue_mount() {
     [ -z "$GK_BP" ] || return 0
-    gp_open uefi "$CMDLINE" "$BOOT_PART" "$GK_RUN/boot-partition" "${1:-rw}" || { log "$GP_WHY"; return 1; }
+    _gk_kind=uefi; [ "$HANDOFF" != blocklist ] || _gk_kind=raw
+    gp_open "$_gk_kind" "$CMDLINE" "$BOOT_PART" "$GK_RUN/boot-partition" "${1:-rw}" || { log "$GP_WHY"; return 1; }
     GK_BP=$GP_DIR GK_BPMNTD=$GP_MNTD
 }
 gk_ue_umount() {
@@ -737,7 +809,7 @@ gk_prune() {
 gk_fail() {
     _ci=$(k candidate_img) _c=$(k candidate)
     if [ "$HANDOFF" = blocklist ]; then
-        gk_bl_clear "$DEFDEV" || log "the record could not be cleared (harmless: nothing sets the reboot reason for it)"
+        gk_bl_clear_all || log "the record could not be cleared (harmless without a loader request)"
     fi
     [ "$HANDOFF" != uefi ] || gk_ue_clear_trial
     [ -z "$_ci" ] || [ ! -e "$BI/$_ci.manifest" ] || gs_update "$BI/$_ci.manifest" "reason=$1" || die "cannot write $BI/$_ci.manifest"
@@ -976,6 +1048,7 @@ gk_install() {
 
     # the record, then the candidate
     _cmd=$(gk_hdr_cmdline "$_img")
+    [ "$HANDOFF" != blocklist ] || _mx="set_rec=$_sha"
     if [ "$HANDOFF" = blocklist ]; then gk_bl_install; return; fi
     mv -f "$_img" "$BI/$_id.img.tmp" && sync && mv -f "$BI/$_id.img.tmp" "$BI/$_id.img" ||
         { rm -f "$_img" "$BI/$_id.img.tmp"; die "install $_rel: cannot write $BI/$_id.img"; }
@@ -1017,7 +1090,7 @@ gk_bl_install() {
     _fr=$(df -Pk "$SYS" | awk 'NR == 2 {print $4}')
     [ -n "$_fr" ] && [ $((_fr * 1024)) -ge "$_size" ] ||
         { rm -f "${_img:?}"; die "install $_rel: no room on the system partition for the image ($_size bytes), which an accept copies there"; }
-    gk_bl_clear "$DEFDEV" || { rm -f "${_img:?}"; die "install $_rel: cannot clear the record; nothing installed"; }
+    gk_bl_clear_all || { rm -f "${_img:?}"; die "install $_rel: cannot clear the record; nothing installed"; }
     _old=$(k candidate_img)
     if [ -n "$_old" ]; then
         log "install $_rel: replaces the candidate $(k candidate) ($_old), whose trial never started"
@@ -1030,6 +1103,11 @@ gk_bl_install() {
     if ! gk_bl_record "$_id" "$_size" "$_sha"; then
         gk_prune
         die "install $_rel: the record could not be made: there is no kernel candidate now (the default image is untouched)"
+    fi
+    if ! gk_lr_trial "$_id" "$_sha"; then
+        gk_bl_clear_all
+        gk_prune
+        die "install $_rel: the loader record could not be written (${GP_WHY:-unknown}): there is no kernel candidate now (the default image is untouched)"
     fi
     if [ "$(k deferred)" = "$_rel" ]; then kset "candidate=$_rel" "candidate_img=$_id" tries=1 deferred= deferred_dtb= deferred_initramfs=
     else kset "candidate=$_rel" "candidate_img=$_id" tries=1; fi
@@ -1167,7 +1245,7 @@ gk_cancel() {
     [ -n "$_c" ] || { echo "glassine-bootimg: no kernel candidate"; return 0; }
     _trial=''; [ "$(run_id)" = "$(k candidate_img)" ] && _trial=1
     if [ "$HANDOFF" = blocklist ]; then
-        gk_bl_clear "$DEFDEV" || log "cancel: the record could not be cleared (harmless: nothing sets the reboot reason for it)"
+        gk_bl_clear_all || log "cancel: the block-list record could not be cleared (harmless without a loader request)"
     fi
     [ "$HANDOFF" != uefi ] || gk_ue_clear_trial
     gs_kernel_cancel "$K" || die "cannot write $K"
@@ -1190,12 +1268,14 @@ gk_reboot_test() {
     [ -z "$_why" ] || die "reboot-test: $_why is waiting for its trial: one trial at a time"
     _reason=$TEST_REBOOT_REASON
     if [ "$HANDOFF" = blocklist ]; then
-        _reason=$BLOCKLIST_REBOOT_REASON
-        gk_bl_mode || die "reboot-test: the running kernel has no reboot mode '$_reason'"
+        _reason=''
+        gk_lr_ready reboot-test
         gk_power_ok || die "reboot-test: $GK_POWER, below $SWITCH_MIN_CAPACITY % without a charger"
         _v=$(gk_bl_verify "$_ci"); _vc=$?
         [ "$_vc" != 2 ] || die "reboot-test: the record can't be checked: $_v"
         [ "$_vc" = 0 ] || die "reboot-test: $_v; run glassine-bootimg install again"
+        [ "$(gp_get "$GP_REC" trial)" = "$_ci" ] && [ "$(gp_get "$GP_REC" trial_rec)" = "$(man "$_ci" sha256)" ] ||
+            log "reboot-test: the loader record doesn't name the candidate as its trial: writing it again"
     elif [ "$HANDOFF" = uefi ]; then
         _reason=''
         gk_ue_mount || die "reboot-test: the boot partition can't be mounted"
@@ -1208,6 +1288,14 @@ gk_reboot_test() {
     fi
     echo "$_ci" > "$GK_REQUESTED" || die "cannot write $GK_REQUESTED"
     kset "requested=$_ci"
+    if [ "$HANDOFF" = blocklist ]; then
+        # the request last, alone, both slots (the loader takes it from such a record only)
+        if ! gk_lr_request "$_ci" "$(man "$_ci" sha256)"; then
+            kset requested=; rm -f "$GK_REQUESTED"
+            die "reboot-test: the request could not be written to the loader record (${GP_WHY:-unknown}); nothing requested"
+        fi
+        gk_ue_umount
+    fi
     if [ "$HANDOFF" = uefi ]; then
         # the request last (010 FR-025): the loader takes it only from both slots valid
         if ! gp_write "$GK_BP" request=trial; then
@@ -1219,6 +1307,16 @@ gk_reboot_test() {
     log "reboot-test: $(k candidate) ($_ci)"
     [ -n "${GLASSINE_BI_NOREBOOT:-}" ] && return 0
     exec 9>&-       # the lock released: the shutdown's own steps (the switch) take it
+    if [ "$HANDOFF" = blocklist ]; then
+        # a plain reboot; one that doesn't start takes the request back
+        "$REBOOT_CLEAN" && exit 0
+        GK_LOCKED=''; gk_open rw
+        log "reboot-test: the reboot did not start: the request is taken back"
+        { gk_ue_mount && gp_in_use "$GK_BP" && gp_write "$GK_BP" request= && gp_write "$GK_BP"; } ||
+            log "reboot-test: the request could not be taken back: the next start is the trial"
+        kset requested=; rm -f "$GK_REQUESTED"
+        exit 1
+    fi
     # shellcheck disable=SC2086  # uefi: no reason, a plain reboot (the request is in the record)
     exec "$REBOOT_CLEAN" $_reason
 }
@@ -1235,7 +1333,9 @@ gk_retry() {
     _rel=$(man "$_id" release)
     if [ "$HANDOFF" = blocklist ]; then
         gk_bl_file_ok "$_id" || die "retry: $GK_BLK/$_id.img is gone or damaged; install the kernel again"
-        if ! gk_bl_record "$_id" "$(man "$_id" size)" "$(man "$_id" sha256)"; then
+        if ! { gk_lr_ready retry && gk_bl_record "$_id" "$(man "$_id" size)" "$(man "$_id" sha256)" &&
+            gk_lr_trial "$_id" "$(man "$_id" sha256)"; }; then
+            gk_bl_clear_all
             [ "$_from" = failed ] && die "retry: the record could not be made; $_rel stays failed"
             kset candidate= candidate_img= tries= requested=
             die "retry: the record could not be made: there is no kernel candidate now"
@@ -1547,7 +1647,7 @@ gk_usage() {
 }
 
 gk_main() {
-    trap 'rm -f "$TMP/glassine-bootimg.ram" "$TMP/glassine-bootimg.writing"; gk_ue_umount; [ "$HANDOFF" != uefi ] || gp_clean' EXIT
+    trap 'rm -f "$TMP/glassine-bootimg.ram" "$TMP/glassine-bootimg.writing"; gk_ue_umount; { [ "$HANDOFF" != uefi ] && [ "$HANDOFF" != blocklist ]; } || gp_clean' EXIT
     _cmd=${1:-}; [ $# -gt 0 ] && shift
     case "$_cmd:$#" in
     install:*) gk_install "$@" ;;
