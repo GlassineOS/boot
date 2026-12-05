@@ -392,7 +392,7 @@ state/bootimg/<id>.manifest  its record (below)
 | `failed`, `failed_img` | the last candidate that failed, and `reason` in its image record |
 | `deferred` | a release waiting for its install: it arrived during a trial, or while a deployment was a candidate or staged |
 | `deferred_dtb`, `deferred_initramfs` | the device tree (`<device>@<id>`) and initramfs (`<commit12>@<id>`) that deferred install was checked with, and installs with |
-| `requested` | the `candidate_img` that `reboot-test` asked the bootloader for; cleared at the next boot. A boot that isn't the candidate's while `tries=1` means the trial never started: the candidate is failed, with the hand-off's reason |
+| `requested` | the `candidate_img` that `reboot-test` asked for (the bootloader, or the loader's request); cleared at the next boot. A boot that isn't the candidate's while `tries=1` means the trial never started: the candidate is failed, with the hand-off's reason |
 | `writing`, `writing_op` | the image a command is writing to the default slot, and which command (`accept`, `rollback` or `repair`); set before the write, cleared after the state write that completes it. A boot of that image is a finishing boot (below) |
 
 Per image, in `state/bootimg/<id>.manifest`: `release`, `size`, `sha256`, `staged` (UTC),
@@ -495,7 +495,7 @@ tree or initramfs for the running kernel).
 | Value | How | Boards |
 |---|---|---|
 | `bootpart-test` | the candidate's image written to a one-shot test slot, the default slot written on accept (today's `glassine-bootimg`) | boards with a spare slot; never the recovery partition (`install` refuses a `TEST_DEV` named `recovery`) |
-| `blocklist` | a cold boot of a kernel file whose storage blocks the bootloader reads | the Note Air (planned; [blocklist.md](blocklist.md), [hub#53](https://github.com/GlassineOS/hub/issues/53)) |
+| `blocklist` | a cold boot of a kernel file whose storage blocks the bootloader reads: the candidate is the loader's trial, a `request=trial` in the loader record, and the loader answers its parent bootloader with `set:<id>`; the default slot written on accept | the Note Air (planned; [blocklist.md](blocklist.md), [hub#53](https://github.com/GlassineOS/hub/issues/53)) |
 | `uefi` | the candidate's kernel set written to the boot partition next to the default set, a one-shot request in the loader record, the default set changed by one write of that record ([boot-partition.md](boot-partition.md)) | a PC that starts from UEFI ([010](../specs/010-uefi-deployments/spec.md)) |
 | `kexec`, `hardboot` | from a minimal loader / a warm reset into a staged image | not specified here |
 | empty | none: `install` refuses ("kernel updates are paused") | the Note Air today |
