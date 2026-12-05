@@ -1,6 +1,7 @@
 # Block-list hand-off: a cold boot of a kernel file
 
-Status: **design ([hub#54](https://github.com/GlassineOS/hub/issues/54)), being built
+Status: **design ([hub#54](https://github.com/GlassineOS/hub/issues/54), changed
+2026-12-05 to a trial the loader requests), being built
 ([hub#56](https://github.com/GlassineOS/hub/issues/56),
 [specs/005](../specs/005-blocklist-handoff/spec.md)); nothing has run on a device.** Where
 the spec decides differently, the spec holds until each phase brings this page in line. It is the `HANDOFF=blocklist` row of
@@ -15,14 +16,22 @@ this page is merged.
 
 Linux writes the candidate's packed boot image as an immutable file on userdata, and
 writes the file's storage blocks and its checksum into a small **record** near the end
-of the default slot. `glassine-bootimg reboot-test` reboots with a reboot reason of its
-own. On that one boot the bootloader reads the record, reads the blocks, checks the
-checksum and boots the image as if it came from the default slot. Without the reason,
-or when any check fails, it boots the default slot as it does today.
+of the default slot. It also names the candidate as the **trial** in the loader's record
+on the boot partition ([handback.md](handback.md)). `reboot-test` asks for the trial with
+one request in that record and reboots normally. At that start the loader answers its
+parent bootloader with `boot=set:<image id>` and the checksum; the bootloader reads the
+block-list record, reads the blocks, checks them against the answer and boots the image
+as if it came from the default slot. Without the request, or when any check fails, it
+boots the default slot as it does today.
+
+The bootloader starts the loader on every normal start, so no reboot reason of the
+firmware takes part, and the same record carries the loader's own count and fallbacks.
 
 Nothing the bootloader does in this path writes storage. The only writes are Linux's:
-the file (through ext4), the record (4 KiB at a fixed place) and, on accept, the default
-slot (as `bootpart-test` writes it today).
+the file (through ext4), the record (4 KiB at a fixed place), the loader's trial keys and
+request (its record slots, by the writer of [boot-partition.md](boot-partition.md#the-running-systems-writer))
+and, on accept, the default slot (as `bootpart-test` writes it today). The loader writes
+its own record slots, as at every start.
 
 ## Where the image file lives
 
@@ -72,7 +81,7 @@ boot a damaged image:
 | someone with root runs `chattr -i` and rewrites or deletes it | anything |
 
 `glassine-bootimg reboot-test` reads the image back through the raw device (below)
-before it sets the reboot reason, so all of these are caught before the reboot, as long
+before it writes the request, so all of these are caught before the reboot, as long
 as they happen before `reboot-test`. After it, the shutdown still writes userdata, but
 not this file: its blocks are allocated and the file is immutable. On Android, the
 immutable flag also keeps apps and the media scanner from deleting it.
@@ -104,6 +113,7 @@ Alternatives considered, and why not:
 | userdata's last 16 KiB (outside the ext4 file system) | the room Android's encryption footer needs, and Android's to write |
 | a new GPT partition | a partition-table change, on a layout that isn't final yet |
 | a file on userdata | the bootloader would need a block list to find the block list |
+| a region of the raw `glassine-boot` partition | **open, the person decides.** It would take the record out of the default slot, so no writer ever has to guard the default image's bytes (the RAM copy and the before-and-after check below), and the bootloader already reads that partition through its region table. It needs a new region in a table that devices already carry (a table change in the loader, the writer and the installer), and the record would then sit apart from the slot it describes. Not chosen: the check below makes the risk small, and the table change touches every installed device |
 
 Writing inside the default slot on every `install` and `cancel` is the cost of this
 choice. The writer limits the risk:
@@ -148,34 +158,55 @@ one, because the real size is at least `PART_SIZE`. It checks the partition name
 if there is room (optional, below): without that check, a wrong name can make it read
 another partition, but never write one, and the sha256 still rejects what it reads.
 
-## The one-shot
+## How the answer names the record
 
-**Key: a reboot reason of its own,** `BLOCKLIST_REBOOT_REASON` (board key, `blocklist`),
-written by the kernel's reboot-mode driver into the PMIC register that already carries
-`recovery` (1) and `bootloader` (2)
-(the Note Air page on docs.glassine.org, "Boot chain"). Its value is
-a new `mode-blocklist` entry in the Note Air's device tree (`linux`). #55 picks the value
-from the ones the bootloader doesn't already use. It can't be `recovery`: that reason
-boots the recovery partition, which keeps the mainline recovery (decision 0010).
+The loader's answer ([handback.md](handback.md#the-answer)) is `boot=set:<id>` with
+`set_rec=<hex>`. On this hand-off:
 
-The reason is written by the reboot-mode driver of the kernel that is **running** when
-`reboot-test` reboots, not the candidate. For a mode its device tree doesn't list, that
-driver writes nothing (`get_reboot_mode_magic` returns 0 and `reboot_mode_notify`
-writes only `if (magic)`, `drivers/power/reset/reboot-mode.c:75-112`, `linux@d476aaa`).
-Today the Note Air's PON node lists only `bootloader` and `recovery`
-(`arch/arm64/boot/dts/qcom/pm660.dtsi:54-55`), and the board's device tree adds none.
-On such a kernel `glassine-reboot blocklist` is a plain reboot. So `install` and
-`reboot-test` refuse unless the running kernel lists the mode
-(`/sys/class/reboot-mode/*/reboot_modes`, the same driver, `reboot-mode.c:44`), and
-`HANDOFF=blocklist` needs a current kernel built with it.
+- `<id>` is the image id: the record's bytes 16 to 31, the 16 lower-case hex digits of
+  `glassine.img=`.
+- `set_rec` is the sha256 of the image as 64 lower-case hex digits: the record's bytes 72
+  to 103 written as hex. It is never empty here: `install` writes it into the loader
+  record's `trial_rec` before anything can ask for the trial, and `reboot-test` refuses
+  a loader record whose `trial_rec` is anything else.
+- So the bootloader can check that the record it found is the one the loader meant, by
+  the id and by the checksum, before it reads a block. A record for another image (an
+  older candidate, a stale record) or an answer with an empty or different `set_rec`
+  boots the default slot.
 
-**Why it's entered once:** the bootloader clears the reason after reading it, as it
-does for `recovery` today. Any later reset, whether a watchdog bite, a panic
-(`panic=5`), a long press or a power loss, finds no reason and boots the default slot.
-The bootloader clears the register **before** it reads the record, and on every boot
-whatever the value is. So a hang inside the block-list path doesn't repeat it, and a
-value an older bootloader left in place can't fire later. `reboot-test` refuses while a
-trial is running, so the reason can't be set again from inside one.
+The record's format is not changed by this: format 1 stays as it is.
+
+## The trial
+
+**Key: the loader's trial request.** `install` names the candidate in the loader record
+on the boot partition: `trial=<id>`, `trial_rec=<sha256 of the image>`
+([boot-partition.md](boot-partition.md#keys)). `reboot-test` writes `request=trial`
+last, alone, and reboots with a plain reboot. At the next start the loader reads a
+record with both slots valid, writes it with `request` empty and `started=<id>`,
+`started_why=request` (durable, before it answers), and answers
+`boot=set:<id>` with `set_rec=<trial_rec>`. The bootloader boots what the answer names or
+its baseline, the default slot.
+
+**The tries.** A trial has one try: the one start that took the request. The loader does
+not count that start in `unmarked`, so a trial that fails never moves the loader toward
+its limit; the start after it is counted as any start is, and takes the default slot
+(the loader's default set is empty under a parent, so its answer is `baseline`). A
+healthy boot of the trial writes the healthy mark like any start
+([boot-partition.md](boot-partition.md#keys)). The loader's count and fallback
+(`unmarked`, the limit, the previous set or the recovery) apply to every start without
+a request, as ever.
+
+**Why it's entered once.** The loader clears the request in its own durable write
+**before** it answers. A hang inside the trial, a watchdog bite, a panic (`panic=5`), a
+long press or a power loss finds no request at the next start and boots the default
+slot. `reboot-test` refuses while a trial is running, so the request can't be set again
+from inside one.
+
+**What the loader doesn't consult.** The record's `parent_sets` (`no`: no "Previous
+kernel" in the start menu) is the board's statement about the loader's `previous` set,
+which this hand-off leaves empty: the previous kernel's blocks are not held anywhere the
+bootloader reads, so it comes back only by `rollback`, which writes the default slot. A
+trial answer does not depend on it, and a board keeps `LOADER_PARENT_SETS=no`.
 
 **Which role the image boots in:** the default role, as from the default slot (on the
 Note Air, `skip_initramfs` is appended as on a normal boot). The initramfs knows a trial
@@ -186,26 +217,27 @@ in the initramfs changes for this hand-off.
 
 | What fails | Next boot |
 |---|---|
-| no reason, or another reason | as today |
-| the record is missing or rejected, a block can't be read, the sha256 doesn't match | the default slot, in this same boot |
-| the candidate panics | a reset, then the default slot |
+| no request, or the loader can't take it (one slot valid, no valid loader in its region) | as today: the count decides; `reboot-test` checks both before it reboots, and a request the loader left stays in the record until `cancel` or the next writer clears it |
+| the block-list record is missing or rejected (id, `set_rec`, extents, a block that can't be read, the sha256) | the default slot, in this same boot |
+| the candidate panics | a reset, then the default slot (the request is gone) |
 | the candidate hangs, with the watchdog armed | the watchdog resets, then the default slot |
 | the candidate hangs before anything arms the watchdog | **a long press**, then the default slot (below) |
 | the candidate boots but fails its health check, or ends before it | the default slot at the next boot |
-| the shutdown after `reboot-test` is cut (a hang and a long press, a power loss), so the reason never reaches the PMIC | the default slot, which reads as `no-boot` (below) |
+| the shutdown after `reboot-test` is cut (a hang and a long press, a power loss) | the request is in the record already, so the next start is the trial, not a failure |
 
 In every row, the next boot is the previous kernel, and `state/kernel` marks the
 candidate failed. A trial that reached the initramfs leaves `tries=0`. One that didn't
-leaves `tries=1`: either the bootloader rejected the record, or the kernel died before
-the initramfs. That's what kernel-artifacts.md's new generic `requested` key is for.
-`reboot-test` sets it. At the next boot, `glassine-bootimg-promote` finds it set, with
-`tries=1` and a boot that isn't the candidate's. It runs the record and read-back
-checks again, and marks the candidate failed with reason `handoff` if they fail, or
-`no-boot` if they pass or can't run (no `python3`, userdata not mounted, the partition
-can't be read). `no-boot` means the kernel died before the initramfs, or the
-shutdown never reached the reboot: `status` says both and offers `retry`, which is
-the right step for the second. Then it clears `requested`. If the bootloader passes
-`glassine.handoff_err=` (optional, below), that decides it instead.
+leaves `tries=1`: either the loader or the bootloader rejected the request or the
+record, or the kernel died before the initramfs. That's what kernel-artifacts.md's
+generic `requested` key is for. `reboot-test` sets it. At the next boot,
+`glassine-bootimg-promote` finds it set, with `tries=1` and a boot that isn't the
+candidate's. It runs the record and read-back checks again, and marks the candidate
+failed with reason `handoff` if they fail, or `no-boot` if they pass or can't run (no
+`python3`, userdata not mounted, the partition can't be read). `no-boot` means the
+kernel died before the initramfs, or the loader never took the request: `status` says
+both and offers `retry`. Then it clears `requested`, and the failure clears the block-list
+record and the loader's trial (below). If the bootloader passes `glassine.handoff_err=`
+(optional, below), that decides it instead.
 
 **Open: a hang before the watchdog is armed.** The Note Air page says a hang with no
 armed watchdog needs a long press
@@ -222,35 +254,40 @@ possible, the person decides whether a long press for this case is acceptable.
 
 The build has about 16 bytes free (hub#53), so this is the smallest set that's safe.
 
-**Required:**
+**Required:** (the loader runs on every normal start; the answer is
+[handback.md](handback.md#the-answer)'s)
 
-1. On every boot, read the reason and clear the register, whatever its value. On
-   `BLOCKLIST_REBOOT_REASON`, go on to 2; otherwise boot as today.
+1. On `boot=set:<id>` with a `set_rec`, go on to 2; on any other answer, do what
+   handback.md says. A `set:` answer with an empty `set_rec` or a malformed one boots
+   the default slot.
 2. Read the record from the boot partition of the slot it would boot now (the active
    slot, not a partition by name, so a slot switch can't make it read the other slot's
-   record) and check it (above).
+   record) and check it (above), and also that its image id is `<id>` and that the
+   lower-case hex of its sha256 is `set_rec`.
 3. Allocate a buffer through UEFI (no fixed address, nothing the UEFI memory map
    doesn't cover). Read the extents of the named partition with the block I/O it
    already uses for boot partitions, and compare the sha256.
 4. Boot the buffer exactly as an image read from the default slot: the same header
    checks, the same device-tree selection, the same command-line additions.
-5. On any failure in 2 to 4, boot the default slot as if there were no reason. No retry
-   and no write to storage.
+5. On any failure in 1 to 4, boot the default slot as if the answer were `baseline`. No
+   retry and no write to storage.
 
 **Optional,** only if there's room:
 - append `glassine.handoff_err=<step>` on a rejected record, so Linux can tell a
   rejected record from an early crash without guessing;
 - refuse a record whose partition name isn't `userdata`.
 
-Also for #55 to check, without building anything: a bootloader without this change
-treats an unknown reason as no reason, and nothing in this bootloader reads the default
-slot past the image (an AVB footer, for example).
+Also for #55 to check, without building anything: nothing in this bootloader reads the
+default slot past the image (an AVB footer, for example), and the loader's answer reaches
+it unchanged (handback.md's open points).
 
 **How Linux knows the bootloader can do it:** `install` refuses `HANDOFF=blocklist`
 unless the sha256 of `BLOCKLIST_ABL_PART` (read-only) is one of the board key
-`BLOCKLIST_ABL_SHA256` (space-separated, the builds known to read format 1). This
-costs the bootloader nothing. An old bootloader can't be handed anything, and
-`install` says so.
+`BLOCKLIST_ABL_SHA256` (space-separated, the builds known to read format 1 and to answer
+`set:`). This costs the bootloader nothing. An old bootloader can't be handed anything,
+and `install` says so. It doesn't hold for the loader: `install` and `reboot-test` check
+that the boot partition's `loader` region holds a valid loader and that the record has
+both slots valid, as `glassine-loader-mark request` does.
 
 ## The commands with `HANDOFF=blocklist`
 
@@ -261,10 +298,9 @@ kernel-artifacts.md says. What is specific:
 
 1. The checks of kernel-artifacts.md, plus:
    - the `abl` check above;
-   - the running kernel lists `BLOCKLIST_REBOOT_REASON` in
-     `/sys/class/reboot-mode/*/reboot_modes` (the one-shot, above);
-   - the candidate's device tree has the `mode-blocklist` entry too, so accepting it
-     can't lock out the next hand-off;
+   - the board keeps a loader record on the raw boot partition (`BOOT_FORM=raw`), the
+     partition's `loader` region holds a valid loader and the record in use can be
+     read (the trial, above);
    - userdata passes the file-system checks above;
    - the default slot is at least `PART_SIZE`;
    - the default image ends before the record area.
@@ -284,21 +320,34 @@ kernel-artifacts.md says. What is specific:
    mismatch, remove the file, say so, and exit 1.
 6. Write the record (`O_DIRECT`, `O_SYNC`), read it back, and check the default image's
    bytes are unchanged.
-7. `state/kernel`: `candidate`, `candidate_img`, `tries=1` (`gs_write` under
+7. Name the trial in the loader record: `trial=<id>` and `trial_rec=<sha256>`, and an
+   old `request=trial` cleared, written twice so both slots are valid (the writer of
+   boot-partition.md; nothing else in the record changes). A failed write leaves no
+   candidate: the block-list record is cleared again.
+8. `state/kernel`: `candidate`, `candidate_img`, `tries=1` (`gs_write` under
    `state/.lock`).
 
-The record goes before `state/kernel`, so a cut install leaves at worst a record and no
-candidate. That's harmless, and the next `install` or `cancel` clears it.
+The block-list record goes first, then the trial, then `state/kernel`, so a cut install
+leaves at worst a record, or a record and a trial, and no candidate. A trial with no
+request does nothing (the loader takes a request, never a bare `trial`), and a record
+with no trial is never read, so both are harmless; the next `install`, `cancel` or boot's
+promote clears them.
 
 **`reboot-test`:**
-- It refuses during a trial, when the running kernel no longer lists the mode (as
-  `install`), and below the shutdown switch's battery rule
-  (`SWITCH_MIN_CAPACITY`, or the charger), so the trial, and an accept inside it,
-  start with enough battery.
-- The record must name `candidate_img`, and steps 4 and 5 must pass again. This catches
-  a moved or changed file. If a check fails, it refuses and names `install`.
-- Then `requested=<candidate_img>` goes into `state/kernel`, followed by the orderly
-  reboot with `BLOCKLIST_REBOOT_REASON` (`glassine-reboot-clean`).
+- It refuses during a trial, when the loader can't take a request (no valid loader in
+  the `loader` region, a record that can't be read), and below the shutdown switch's
+  battery rule (`SWITCH_MIN_CAPACITY`, or the charger), so the trial, and an accept
+  inside it, start with enough battery.
+- The block-list record must name `candidate_img`, and steps 4 and 5 must pass again.
+  This catches a moved or changed file. The loader record must name the candidate as
+  `trial` with `trial_rec` = the image's sha256 (a missing trial is written again from
+  the manifest). If a check fails, it refuses and names `install`.
+- Then `requested=<candidate_img>` goes into `state/kernel`, then `request=trial` into
+  the loader record, written last and alone, then once more with no change, so both
+  slots hold it (the loader takes a request only from a record with both slots valid).
+  A request that can't be written takes `requested` back and refuses. Then the orderly
+  plain reboot (`glassine-reboot-clean`, no reason). A reboot that doesn't start takes
+  the request and `requested` back.
 
 **Writing the default slot** (accept, `rollback`, `repair`):
 
@@ -332,11 +381,19 @@ candidate. That's harmless, and the next `install` or `cancel` clears it.
    (above) from that copy, with `writing_op=accept`.
 2. `state/kernel`: `current` ← the candidate, the old one to `previous`; the candidate
    keys, `requested`, `writing` and `writing_op` cleared.
-3. Clear the record.
+3. Clear the loader record's `trial`, `trial_rec` and any `request`, written twice so
+   both slots are clear (boot-partition.md's writer), then the block-list record. The
+   loader's keys go first in every clear below, so nothing can ask for a record that is
+   about to go.
 
-So a cold boot without the reason runs the accepted kernel (hub#54's last point): yes,
+So a cold boot without a request runs the accepted kernel (hub#54's last point): yes,
 accept writes the default slot. Without that, the accepted kernel would run only on
 trial boots.
+
+The two clears matter: the loader reads `trial` and `request` at every start, and the
+running system's shutdown step and a soft restart read the record's names (`gp_names`) to
+tell the baseline from a set. After accept, the default slot holds the image the trial
+named, and no key may still name it.
 
 If accept or `rollback` is cut after its write and before its state write, the next
 boot runs the new image from the default slot. kernel-artifacts.md ("A kernel trial")
@@ -347,21 +404,30 @@ already passed the health check in the trial. If the write was cut
 before the last header write, nothing in the default slot is bootable (the table
 below).
 
-**fail** (promote, when the candidate failed): clear the record, then the generic
-failure. The file is kept for `retry`.
+**fail** (promote, when the candidate failed): clear the loader's trial and request and
+the block-list record, then the generic failure. The file is kept for `retry`.
 
-**`retry`:** for a failed candidate whose file is still there, steps 4 to 7 of
-`install`: the extents and read-back again, the record again, then the candidate keys.
+**`retry`:** for a failed candidate whose file is still there, steps 4 to 8 of
+`install`: the extents and read-back again, the record again, the trial again, then the
+candidate keys.
 A file whose blocks don't hold its image is removed, and needs `install` again. One
 that couldn't be read back is kept, and `retry` can run again.
 
-**`cancel`:** clear the record (with the default-image check), then the candidate keys
-and `requested`. The default image isn't touched, and the file is kept for a later
-`install`. A failed record clear is logged and doesn't stop the cancel: without the
-reason, the record is never read. `glassine-deploy`'s cancel-first (`reset --now`,
-`rollback` from the recovery) leaves the record, and promote clears it on the next boot,
-as it does any record that doesn't name the candidate. That read is ash, and writes
-nothing unless there is a record to clear.
+**`cancel`:** clear the loader's trial and request, then the block-list record (with the
+default-image check), then the candidate keys and `requested`. The default image isn't
+touched, and the file is kept for a later `install`. A clear that fails is logged, says
+which record still names the candidate, and doesn't stop the cancel (the candidate keys
+must go, so the recovery's escape routes work). A record that is left is harmless
+unless it is the request: a `request=trial` still there starts whatever the block-list
+record names, once, so the message of a failed request clear says so.
+
+`glassine-deploy`'s cancel-first (`reset --now`, `rollback` from the recovery) leaves
+both records, and promote clears them on the next boot of the default kernel, as it does
+any record that doesn't name the candidate. The one window is a request no start has
+taken yet: `reboot-test` ran, and the next start was a recovery start (the bootloader
+doesn't run the loader for it). The next normal start then boots the cancelled
+candidate once, as a trial `state/kernel` no longer knows, and takes the default slot the
+start after. The image passed `install`'s checks, and nothing is written for that boot.
 
 **`rollback`:** as kernel-artifacts.md says (it cancels a kernel candidate first). It
 refuses below the battery rule. The previous image is written to the default slot
@@ -392,70 +458,83 @@ in its form.
 |---|---|---|---|
 | flash the changed bootloader (#55, once) | `abl` | the bootloader doesn't start: XBL drops to EDL if the signature is rejected; if it starts and crashes, only the drained-battery EDL route is left ([How to undo](https://docs.glassine.org/guides/qualcomm-boot-and-edl/#how-to-undo)) | write the last working `abl` over EDL; the cable tried on this device and the battery charged before the first flash |
 | install, retry: the image file | userdata, through ext4 | an incomplete or missing file; no record names it yet | none needed: the next install writes it again |
-| install, cancel, accept, fail, retry: the record | 4 KiB of the default slot, 64 KiB before its end | a torn record: the image's sha256 rejects it, and the default slot boots | none needed. A write that changed the default image's bytes (a bug) is caught by the before-and-after check, and the RAM copy is written back before the command exits |
-| reboot-test: the reason | the PMIC register | an old bootloader ignores it (#55 checks this) | none needed |
+| install, retry, cancel, accept, fail: the block-list record | 4 KiB of the default slot, 64 KiB before its end | a torn record: the id, `set_rec` and sha256 checks reject it, and the default slot boots | none needed. A write that changed the default image's bytes (a bug) is caught by the before-and-after check, and the RAM copy is written back before the command exits |
+| install, retry, cancel, accept, fail: the loader record's `trial` and `trial_rec` | one slot of the loader record on the boot partition, the slot not in use | a cut write leaves the slot not valid and the other slot whole ([handback.md](handback.md#the-loader-record-under-a-parent)); a trial with no request starts nothing | none needed |
+| reboot-test: the request | the same, last | a request that is not written: refused, nothing requested. A request written and a cut shutdown: the next start is the trial, as asked. A request the loader can't take (one slot valid): never taken, and promote fails the candidate as `no-boot` | none needed; `cancel` clears a request |
+| the loader's own writes at the start | the loader record (`request` cleared, `started`) | as for any start: a cut leaves the old record or the new one | none needed |
 | the bootloader's block-list read | nothing | the default slot boots | none needed |
 | the trial kernel | nothing before its own health check | a reset, then the default slot; a long press for an early hang (open, above) | a long press |
-| accept, rollback, repair: the default image | the default slot | a write that fails while Linux runs: the old image's bytes go back from RAM (above). **A cut write leaves no bootable default image**, with no valid header because the header goes last. The record still names the accepted image, but nothing can set the reason without a running Linux | cover closed at power-on → fastboot → `fastboot oem reboot-recovery` → the recovery runs `glassine-bootimg repair`. Until the recovery carries `repair`, the only escape is writing the default slot over EDL from a host. That is also the last resort afterwards |
+| accept, rollback, repair: the default image | the default slot | a write that fails while Linux runs: the old image's bytes go back from RAM (above). **A cut write leaves no bootable default image**, with no valid header because the header goes last. The block-list record still names the accepted image, but the loader asks for it only with a request, and nothing can write one without a running Linux; the loader's answer for the next start is the default slot | cover closed at power-on → fastboot → `fastboot oem reboot-recovery` → the recovery runs `glassine-bootimg repair` once it carries it. Until then, the only escape is writing the default slot over EDL from a host. That is also the last resort afterwards |
+
+A cut accept after the default slot is whole and before the clears leaves a block-list
+record and a `trial` and `trial_rec` that name the image the default slot holds, and no
+request: promote's next boot (the finishing boot, `writing` set) completes the state and
+clears both.
 
 The recovery has to carry what `repair` needs: `glassine-bootimg`, and for a fresh pack,
-`lib/glassine-bootimg-pack` with its Python. `HANDOFF=blocklist` waits for that (board
-keys, below), so the fastboot route exists before the first default-slot write.
+`lib/glassine-bootimg-pack` with its Python. Whether `HANDOFF=blocklist` waits for that
+is the person's decision (below).
 
 #55 also says what the bootloader does with a default image that fails its own checks,
 including one with no valid header.
-If it could boot a valid record then, without the reason, the last row would recover by
+If it could boot a valid record then, without a request, the last row would recover by
 itself. That is optional and isn't required for a go.
 
 ## Board keys
 
 | Key | Note Air | Meaning |
 |---|---|---|
-| `HANDOFF` | `blocklist` | set only once all of these hold: this page, the writer (#56) and the bootloader side (#55) are done; the current kernel's device tree has `mode-blocklist`; and the recovery carries `glassine-bootimg repair` with the packer |
+| `HANDOFF` | `blocklist` | set only once this page, the writer (#56) and the bootloader side (#55) are done and the board has `BOOT_FORM=raw` with a valid loader in its boot partition. **Open, the person decides:** whether it may be switched on before the recovery carries `glassine-bootimg repair` and the packer. Recommendation: yes. The escape route when the default slot can't boot is the same as today's manual write of the kernel: cover closed at power-on, fastboot, then EDL from a host. `repair` shortens it and is built next, but the first trial doesn't depend on it, since a trial never writes the default slot and only an accept does |
+| `BOOT_FORM` | `raw` | the loader record's place: the raw boot partition, which holds the trial and its request |
 | `BLOCKLIST_RECORD_PART` | its default slot | the default slot, which holds the record |
-| `BLOCKLIST_REBOOT_REASON` | `blocklist` | the reason that requests the one-shot |
 | `BLOCKLIST_ABL_PART` | `abl` | the partition the next key's hashes are of |
-| `BLOCKLIST_ABL_SHA256` | the sha256 of the bootloader build(s) from #55 | the builds known to read format 1 |
+| `BLOCKLIST_ABL_SHA256` | the sha256 of the bootloader build(s) from #55 | the builds known to read format 1 and answer `set:` |
+| `LOADER_PARENT_SETS` | `no` | stays: the loader's previous set is empty on this hand-off |
 
 The image partition is `USERDATA_PART`, and the directory is `<USERDATA_PREFIX>/kernel`.
-No device constant goes into the tools (principle VI).
+No device constant goes into the tools (principle VI). The key `BLOCKLIST_REBOOT_REASON`
+does not exist: no reboot reason takes part.
 
-## When this is implemented
-
-What changes with it:
+## Where it lives
 
 - In this repository:
   - [kernel-artifacts.md](kernel-artifacts.md): the hand-off table links here; the
     generic `requested`, `writing` and `writing_op` keys, and the finishing boot in "A
-    kernel trial" (both in this pull request); with `blocklist`, `state/bootimg/<id>.img`
-    holds only what can go back into the default slot.
+    kernel trial"; with `blocklist`, `state/bootimg/<id>.img` holds only what can go
+    back into the default slot.
   - [boot.md](boot.md) and `conf/board.conf.example`: the board keys above.
-  - `sbin/glassine-bootimg`: `install`, `reboot-test`, `retry`, `cancel`, `rollback`,
-    `repair` for `blocklist`; no whole-slot copies; `write_dev` with `O_DIRECT` and the
-    header last; the reboot-mode check.
-  - `lib/glassine-blocklist` (new, Python): the record's encoding and decoding, the
-    `FIEMAP` mapping and checks, and the raw read-back, which promote's `handoff` or
-    `no-boot` verdict also uses. Reading the record's id and clearing it are ash, in
+  - `sbin/glassine-bootimg` and `lib/glassine-kernel.sh`: `install`, `reboot-test`,
+    `retry`, `cancel`, `rollback` and the verdict for `blocklist`; no whole-slot copies;
+    the default-slot write with `O_DIRECT` and the header last; the loader record's
+    trial and request through the writer of `lib/glassine-bootpart.sh`. `repair` is the
+    last phase.
+  - `lib/glassine-blocklist` (Python): the record's encoding and decoding, the `FIEMAP`
+    mapping and checks, and the raw read-back, which promote's `handoff` or `no-boot`
+    verdict also uses. Reading the record's id and clearing it are ash, in
     `lib/glassine-kernel.sh`, with the default-image check. The host tests read the
-    record with a simulated bootloader reader of their own (`test/blocklist/reader.py`).
+    record with a simulated bootloader reader of their own (`test/blocklist/reader.py`),
+    written from the rules above, and the loader's side with a port of its reader
+    (`test/bootraw`).
   - `openrc/glassine-bootimg-promote`: accept with `writing`, the finishing boot, fail
-    clears the record, the `requested` check.
+    clears both records, the `requested` check.
   - `lib/glassine-bootimg-pack`: the `PART_SIZE - 65536` limit for these boards.
-  - `test/bootimg`: host tests for `install`, `accept`, `cancel`, `rollback`, `retry`,
-    `repair` and `reboot-test`. They cover:
+  - `test/blocklist`: host tests for `install`, `accept`, `cancel`, `rollback`, `retry`
+    and `reboot-test` on real ext4 and a raw boot partition. They cover:
     - a file whose blocks changed after `install`;
-    - a torn record;
+    - a torn record, and a torn loader record slot;
     - a default image that reaches the record area;
     - a cut accept or rollback between its steps, and a finishing boot of each;
     - a failed default-slot write, put back from RAM;
-    - a running kernel without the reboot mode;
+    - a loader that can't take the request (no loader region, one valid slot);
+    - a request that isn't written, and a reboot that doesn't start;
     - too many extents;
     - unwritten extents;
-    - `reboot-test` during a trial.
+    - `reboot-test` during a trial, and the stale request after a cancel.
   - [testing.md](testing.md) and README.md (Kernel updates).
 - Elsewhere:
+  - the loader asks for no change: it already answers `set:<trial>` with `set_rec` on
+    `request=trial` under a parent (GlassineOS/loader, `core/src/plan.rs`);
   - the bootloader (its home: hub#58), with the steps above;
-  - `linux`: `mode-blocklist` in the Note Air's reboot-mode node;
   - the recovery image: `glassine-bootimg repair` and what it needs;
   - the Note Air's device package: `HANDOFF=blocklist` and the keys above, last;
   - docs.glassine.org (Boot flow, the Note Air page), once hub#57 has passed on the

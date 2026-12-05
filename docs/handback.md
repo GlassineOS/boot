@@ -59,8 +59,8 @@ differences:
 | Key | Under a parent |
 |---|---|
 | `default`, `default_rec` | empty: the default set is the parent's baseline. When `default` names a set, the loader answers it (below) and a parent that can't boot it boots its baseline |
-| `previous`, `previous_rec` | the previous set, only when the parent can boot it (on the Note Air, a block-list set); else both empty, and the limit leads straight to the recovery (010 FR-011) |
-| `trial`, `trial_rec` | the trial set, as on a PC |
+| `previous`, `previous_rec` | the previous set, only when the parent can boot it; else both empty, and the limit leads straight to the recovery (010 FR-011). On the Note Air a block-list set ([blocklist.md](blocklist.md)) is only ever the trial, so these stay empty |
+| `trial`, `trial_rec` | the trial set, as on a PC: a `request=trial` makes the loader answer `set:<trial>` with `set_rec=<trial_rec>`, once, uncounted. With a block-list set `trial_rec` is the sha256 of the image, 64 lower-case hex digits ([blocklist.md](blocklist.md#how-the-answer-names-the-record)) |
 | `recovery`, `recovery_rec` | not used: the recovery is the parent's own |
 | `probe` | `1`: write the probe report at this start; anything else, or empty: don't. Set and cleared by the running system; the loader never changes it |
 | `display` | `epd-fw`: draw the splash through the firmware's panel refresh when the firmware has an extended graphics output (below, "A display through the firmware's refresh"), and show the start menu when it is asked for ("The start menu"); anything else, or empty: headless. Set by the installer, or by the running system from the board's `LOADER_DISPLAY` ([boot-partition.md](boot-partition.md#the-running-systems-writer)); the loader never changes it |
@@ -71,7 +71,7 @@ differences:
 | `touch_rpm` | a diagnostic for a device run, with `touch` `probe` or `on`: `locate`, `install` or `kvp`: the RPM steps up to that one whatever LDO3 reads, and no vote (no message); `off`: no RPM call at all; empty, `vote` or anything else: the power path, the vote when LDO3 reads off ("The loader's touch driver", below). Set by the person; the loader clears it in its write before its first RPM call (`touch=probe`'s clearing write, or the menu write) |
 | `touch_voting` | `1`: the start menu's touch driver may vote; set in the menu write, cleared in the pick's write. Found set at entry, the last menu never closed (a vote whose answer never came ends in the watchdog's reset): that menu makes no RPM call and clears it, so no two menus in a row hang there. Written by the loader only |
 | `parent_cmdline` | `no`: the parent passes no command line (it ignores `cmdline_add`): a deployment pick goes into the record as `deploy_once` instead (below). Empty: the parent adds `cmdline_add`. From the board's `LOADER_PARENT_CMDLINE` (the running system's writer); the loader never writes it |
-| `parent_sets` | `no`: the parent can't boot a kernel set (`set:`): the start menu offers no "Previous kernel". From the board's `LOADER_PARENT_SETS`; the loader never writes it |
+| `parent_sets` | `no`: the parent can't boot a previous kernel set: the start menu offers no "Previous kernel". It doesn't stop a trial's `set:` answer: a writer asks for a trial only on a board whose hand-off can boot one. From the board's `LOADER_PARENT_SETS`; the loader never writes it |
 | `deploy_once` | a deployment picked in the start menu under a parent that passes no command line: its id, for the next start only. Written by the loader in the pick's write only; every other write of the loader clears one it finds (a pick whose start never reached the initramfs); taken and cleared by the boot's initramfs before it starts that deployment (below) |
 | `request` | also `menu`: open the start menu at this start (below); cleared by the loader in its first write of the start, whether the menu opens or not |
 | `deploys`, `deploy1` … | kept as read; the start menu offers them, a headless loader offers no list |
@@ -411,7 +411,7 @@ follows that line.
 |---|---|
 | `format` | `1` |
 | `boot` | `baseline`: the parent boots what it boots today · `recovery`: the parent's recovery path · `set:<id>`: the kernel set of that id (16 lower-case hex digits) · `other:<name>`: the parent's other system, this start only ("The other system"); written only when the parent announced it |
-| `set_rec` | with `set:`, the `_rec` value the record names for the set (64 hex digits), or empty; the parent may use it to check its source |
+| `set_rec` | with `set:`, the `_rec` value the record names for the set (64 hex digits), or empty; the parent may use it to check its source. On the Note Air it is the sha256 of the image, and the parent requires it (a missing or different value is the baseline) |
 | `cmdline_add` | optional: words the parent adds to the kernel's command line at this start, separated from it by one space. Only `glassine.deploy.once=<deployment id>` (010 FR-042) is allowed. A parent that can't add it ignores it: it is a one-shot request, and the ordinary pick is never wrong |
 | `why` | informative: `default`, `limit`, `request`, `choice`, `no-record`, `not-written` |
 
@@ -427,7 +427,7 @@ The record in use already carries the loader's own writes for this start (the co
 | `format` newer than it knows | boots its baseline |
 | `boot=baseline` | boots its baseline |
 | `boot=recovery` | takes its recovery path, as if its own recovery request were set |
-| `boot=set:<id>` | boots the set if it has a source for that id whose own checks pass (on the Note Air, the block-list record of [blocklist.md](blocklist.md) naming that image id); else, and on any failure on the way, its baseline |
+| `boot=set:<id>` | boots the set if it has a source for that id whose own checks pass (on the Note Air, the block-list record of [blocklist.md](blocklist.md) naming that image id, whose sha256 is `set_rec`); else, and on any failure on the way, its baseline |
 | `boot=other:<name>` | a name it announced: starts that system at this start only, writing nothing that changes a later start ("The other system"); a name it didn't announce, and any failure before that system's kernel runs: its baseline |
 
 A parent checks at least what the table names. It may also refuse an answer that breaks
