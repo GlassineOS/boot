@@ -484,7 +484,7 @@ itself. That is optional and isn't required for a go.
 
 | Key | Note Air | Meaning |
 |---|---|---|
-| `HANDOFF` | `blocklist` | set only once this page, the writer (#56) and the bootloader side (#55) are done and the board has `BOOT_FORM=raw` with a valid loader in its boot partition. **Open, the person decides:** whether it may be switched on before the recovery carries `glassine-bootimg repair` and the packer. Recommendation: yes. The escape route when the default slot can't boot is the same as today's manual write of the kernel: cover closed at power-on, fastboot, then EDL from a host. `repair` shortens it and is built next, but the first trial doesn't depend on it, since a trial never writes the default slot and only an accept does |
+| `HANDOFF` | `blocklist` | set only once this page, the writer (#56) and the bootloader side (#55) are done and the board has `BOOT_FORM=raw` with a valid loader in its boot partition. **Decided (the person, 2026-12-06):** it may be switched on before the recovery carries `glassine-bootimg repair` and the packer. The escape route when the default slot can't boot is the same as today's manual write of the kernel: cover closed at power-on, fastboot, then EDL from a host. `repair` comes with the GlassineOS recovery and shortens it, but the first trial doesn't depend on it, since a trial never writes the default slot and only an accept does |
 | `BOOT_FORM` | `raw` | the loader record's place: the raw boot partition, which holds the trial and its request |
 | `BLOCKLIST_RECORD_PART` | its default slot | the default slot, which holds the record |
 | `BLOCKLIST_ABL_PART` | `abl` | the partition the next key's hashes are of |
