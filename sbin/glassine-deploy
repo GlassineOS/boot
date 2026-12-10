@@ -130,7 +130,9 @@
 # 6 busy, 7 the replay needs a decision, 8 a kernel candidate is set
 # (glassine-bootimg cancel; select, stage and reset refuse while one is, and
 # reset --now and rollback cancel it first: the escape routes never wait for a
-# kernel trial).
+# kernel trial), or the current kernel doesn't cover the deployment (select,
+# rollback, stage and reset refuse when the base needs a feature the kernel's
+# manifest doesn't provide; glassine-bootimg rollback first).
 #
 # Configuration: /etc/glassine/deploy.conf (conf/deploy.conf.example), or
 # the file named by GLASSINE_DEPLOY_CONF. SYSTEM_DEV/USERDATA_DEV empty (a PC):
@@ -437,6 +439,19 @@ kernel_gate() {
         return 0
     fi
     fail 8 "a kernel candidate ($_kc) is set: run glassine-bootimg cancel first, or let its trial finish"
+}
+
+# cover_gate BASE WHAT: the current kernel must cover a deployment on BASE
+# (docs/kernel-artifacts.md, "Which combinations boot"): else exit 8, naming the
+# features the base needs and the kernel doesn't provide, and the way back. The
+# current kernel is state/kernel's current (what the default boot starts), else the
+# running one. Needs the system partition (SYSTEM_MNT) and the state (S).
+cover_gate() {
+    _cg_k=$(gs_kv "$S/kernel" current)
+    [ -n "$_cg_k" ] || _cg_k=${GLASSINE_UNAME:-$(uname -r)}
+    _cg_m=$(gs_missing "$SYSTEM_MNT/modules/$_cg_k/kernel.manifest" "$SYSTEM_MNT/bases/$1")
+    [ -n "$_cg_m" ] || return 0
+    fail 8 "$2 is not covered by the current kernel $_cg_k: its base $1 needs $_cg_m, which the kernel doesn't provide. Run glassine-bootimg rollback first (the previous kernel's modules are kept), then this again"
 }
 
 # dep_mounted ID: a mount of this namespace names deployment ID's directory (a
@@ -931,6 +946,7 @@ do_select() {
     cur=$(gs_kv "$S/deploy" current)
     _b=$(meta_kv "$(ud_cat "deployments/$1/meta")" base)
     [ -z "$_b" ] || [ -d "$SYSTEM_MNT/bases/$_b" ] || die "deployment $1 cannot boot: its base $_b is not on the system partition"
+    [ -z "$_b" ] || cover_gate "$_b" "deployment $1"
     kernel_gate ${KGATE:+"$KGATE"}
     if [ "$1" = "$cur" ]; then
         gs_update "$S/deploy" candidate= tries=0 || die "cannot write $S/deploy"
@@ -1048,6 +1064,7 @@ cmd_reset() {
     ud_open_rw
     base=$(gs_kv "$UD/deployments/$cur/meta" base)
     [ -n "$base" ] && [ -d "$SYSTEM_MNT/bases/$base" ] || die "deployment $cur: base ${base:-?} is missing"
+    cover_gate "$base" "a reset of deployment $cur"
     when="at the next shutdown"; [ "$NOW" = 1 ] && when=now
     if [ "$FULL" = 1 ]; then
         confirm "Full reset: a new deployment on base $base with nothing carried over (accounts, Wi-Fi, Bluetooth, settings, packages); your home and Flatpak apps stay, prepared $when?"
@@ -1076,6 +1093,7 @@ cmd_stage() {
         die "no current deployment to replay packages from; --no-replay stages the bare base as the first deployment"
     [ -d "$SYSTEM_MNT/bases/$ARG" ] || die "no base $ARG on the system partition (receive it first)"
     [ -r "$SYSTEM_MNT/bases/$ARG/etc/passwd" ] || die "base $ARG has no /etc/passwd"
+    cover_gate "$ARG" "a deployment on base $ARG"
     ud_open_rw
     base=$ARG
     when="at the next shutdown"; [ "$NOW" = 1 ] && when=now
