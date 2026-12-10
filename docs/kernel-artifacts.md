@@ -605,6 +605,12 @@ what proves the pair. The build pairs them from one kernel commit.
 A kernel **covers** a deployment when its `provides` covers the base's `needs` and its
 subvolume is on the system partition.
 
+A kernel manifest with no `features=` value (absent, or empty as `images` wrote it before
+the table existed) **predates the table**: what it provides is unknown, so it counts as
+covering every base, in `glassine-deploy` and in `glassine-bootimg install` alike. Only a
+manifest with `features=N` can fail to cover, by a `provides` that lacks a name the base
+needs. A kernel manifest that is missing altogether covers nothing that needs a feature.
+
 Checked by:
 
 - the build, when it packs (1–2);

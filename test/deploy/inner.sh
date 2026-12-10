@@ -319,7 +319,7 @@ cp $W/before $D; rm $KF
 
 # the current kernel covers the deployment (the feature table, exit 8)
 MM=$W/sysmnt/modules/7.0.0; mkdir -p $MM
-printf 'format=1\nrelease=7.0.0\nprovides=btrfs overlayfs\n' > $MM/kernel.manifest
+printf 'format=1\nrelease=7.0.0\nprovides=btrfs overlayfs\nfeatures=1\n' > $MM/kernel.manifest
 printf 'current=7.0.0\n' > $KF
 BM() { mkdir -p $W/sysmnt/bases/$1/usr/share/glassine; printf 'format=1\nneeds=%s\nfeatures=1\n' "$2" > $W/sysmnt/bases/$1/usr/share/glassine/base.manifest; }
 BM v3.22.4 'btrfs gpu-a5xx zram-writeback'
@@ -337,6 +337,15 @@ cp $W/before $D
 rm $W/sysmnt/bases/v3.22.4/usr/share/glassine/base.manifest
 ok "a base without a manifest: select goes on" "$G select d4 >/dev/null 2>&1 && [ \"\$(gs_kv \$D candidate)\" = d4 ]"
 cp $W/before $D
+BM v3.22.4 'btrfs gpu-a5xx'
+printf 'format=1\nrelease=7.0.0\nprovides=\nfeatures=\n' > $MM/kernel.manifest
+ok "an old kernel manifest (empty features=): what it provides is unknown, so select goes on" "$G select d4 >/dev/null 2>&1 && [ \"\$(gs_kv \$D candidate)\" = d4 ]"
+cp $W/before $D
+printf 'format=1\nrelease=7.0.0\nprovides=btrfs\n' > $MM/kernel.manifest
+ok "an old kernel manifest (no features= line): select goes on" "$G select d4 >/dev/null 2>&1 && [ \"\$(gs_kv \$D candidate)\" = d4 ]"
+cp $W/before $D
+printf 'format=1\nrelease=7.0.0\nprovides=btrfs\nfeatures=1\n' > $MM/kernel.manifest
+ok "a manifest with features=1 and a short provides: select refuses, exit 8, names gpu-a5xx" "$G select d4 2>$W/err; [ \$? = 8 ] && grep -q 'needs gpu-a5xx' $W/err && cmp -s $D $W/before"
 BM v3.22.4 'btrfs'; rm $KF
 ok "no kernel record and a base with needs: the running kernel's manifest is missing, so not covered (exit 8)" "GLASSINE_UNAME=9.9.9 $G select d4 2>/dev/null; [ \$? = 8 ] && cmp -s $D $W/before"
 rm -rf $W/sysmnt/modules $W/sysmnt/bases/v3.22.4/usr/share/glassine $W/sysmnt/bases/v3.22.1/usr/share
@@ -531,7 +540,7 @@ ok "stage: less free space than the replay needs: exit 5, said with both numbers
 ok "stage --no-replay: no space check" "PATH=$W/shimdf:\$PATH $G stage gb --no-replay --yes </dev/null >/dev/null 2>&1 && [ -n \"\$(gs_kv \$D staged)\" ]"
 # the current kernel covers the base: stage and reset refuse with exit 8 (nothing staged)
 mkdir -p $W/sysmnt/modules/7.0.0 $W/sysmnt/bases/gb/usr/share/glassine
-printf 'format=1\nrelease=7.0.0\nprovides=btrfs\n' > $W/sysmnt/modules/7.0.0/kernel.manifest
+printf 'format=1\nrelease=7.0.0\nprovides=btrfs\nfeatures=1\n' > $W/sysmnt/modules/7.0.0/kernel.manifest
 printf 'current=7.0.0\n' > $W/sysmnt/state/kernel
 printf 'format=1\nneeds=btrfs gpu-a5xx\nfeatures=1\n' > $W/sysmnt/bases/gb/usr/share/glassine/base.manifest
 gs_update $D candidate= tries=0 staged=; cp $D $W/before; ls $U/deployments > $W/dbefore

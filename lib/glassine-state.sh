@@ -215,10 +215,14 @@ gs_covers() {
 # manifest's needs=) that the kernel manifest KMANIFEST doesn't provide, space-separated
 # in the base's order; nothing when covered (a base without a manifest, or with no needs,
 # needs nothing). Names are compared, never versions: a name the kernel doesn't list
-# counts as not provided.
+# counts as not provided. A kernel manifest that
+# exists but has no features= value (empty or absent) predates the table: nothing missing.
 gs_missing() {
     _gs_mn=$(gs_kv "$2/usr/share/glassine/base.manifest" needs)
     [ -n "$_gs_mn" ] || return 0
+    # a kernel manifest with no features= value predates the table: what it provides is
+    # unknown, not missing (docs/kernel-artifacts.md, "Feature names")
+    [ ! -r "$1" ] || [ -n "$(gs_kv "$1" features)" ] || return 0
     _gs_mp=" $(gs_kv "$1" provides) " _gs_mm=''
     for _gs_mx in $_gs_mn; do
         case "$_gs_mp" in *" $_gs_mx "*) ;; *) _gs_mm="$_gs_mm${_gs_mm:+ }$_gs_mx" ;; esac
