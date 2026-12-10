@@ -188,6 +188,32 @@ lines that are not absolute or that contain `..`. A switch copies each listed pa
 the old deployment into the new one's switch layer, keeping modes and owners (`cp -a`;
 parent directories get the source's mode and owner).
 
+### The machine ID
+
+`/etc/machine-id` is per installation. A base ships it empty (the `images` build
+checks that) and the base's `machine-id` boot service creates it on the first start of
+a deployment; it then lives in that deployment's upper, and the base's migrate list
+carries it into every later deployment, so it survives updates, rollback and the reset
+that keeps settings.
+
+Older bases shipped a filled one, so installed devices may share the base's ID. When
+the initramfs assembles a deployment (`gr_assemble`, and the bare boot), before anything
+reads `/etc`, it compares the merged `/etc/machine-id` with the copy in each base on the
+system partition (`bases/*/etc/machine-id`, non-empty ones). If they are equal, the ID
+is the base's, not the installation's own: it is replaced once by a new random ID
+(32 hex digits, written through the writable overlay, so it lands in the deployment's
+upper; a `/var/lib/dbus/machine-id` file holding the same ID is rewritten too) and the
+kernel log says `machine-id: it was the copy of a base`. The new ID differs from every
+base's copy, so later boots and later deployments (which carry it) never touch it. An
+ID the device made itself, or any ID where the base has none, is never touched; a write
+that fails is logged and the boot goes on with the old ID.
+
+All bases present are compared, not only the deployment's own, so a device that moved
+on to a base with an empty copy is still found while the base that had the ID is kept.
+Once that base is gone and the device never booted a fixed initramfs in between, the
+shared ID can no longer be told from its own; that window is the cost of not keeping
+a list of old IDs.
+
 ## `glassine-deploy`
 
 ```
