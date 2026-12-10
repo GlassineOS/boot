@@ -282,7 +282,7 @@ default slot past the image (an AVB footer, for example), and the loader's answe
 it unchanged (handback.md's open points).
 
 **How Linux knows the bootloader can do it:** `install` refuses `HANDOFF=blocklist`
-unless the sha256 of `BLOCKLIST_ABL_PART` (read-only) is one of the board key
+unless the sha256 of the whole `BLOCKLIST_ABL_PART` partition (read-only; not the ELF file it holds) is one of the board key
 `BLOCKLIST_ABL_SHA256` (space-separated, the builds known to read format 1 and to answer
 `set:`). This costs the bootloader nothing. An old bootloader can't be handed anything,
 and `install` says so. It doesn't hold for the loader: `install` and `reboot-test` check
@@ -488,7 +488,7 @@ itself. That is optional and isn't required for a go.
 | `BOOT_FORM` | `raw` | the loader record's place: the raw boot partition, which holds the trial and its request |
 | `BLOCKLIST_RECORD_PART` | its default slot | the default slot, which holds the record |
 | `BLOCKLIST_ABL_PART` | `abl` | the partition the next key's hashes are of |
-| `BLOCKLIST_ABL_SHA256` | the sha256 of the bootloader build(s) from #55 | the builds known to read format 1 and answer `set:` |
+| `BLOCKLIST_ABL_SHA256` | the sha256 of the whole `BLOCKLIST_ABL_PART` partition (`sha256sum` of the device, as `install` computes it; not of the ABL ELF file inside it) for each build from #55 | the builds known to read format 1 and answer `set:` |
 | `LOADER_PARENT_SETS` | `no` | stays: the loader's previous set is empty on this hand-off |
 
 The image partition is `USERDATA_PART`, and the directory is `<USERDATA_PREFIX>/kernel`.
