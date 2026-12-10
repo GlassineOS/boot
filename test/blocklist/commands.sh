@@ -257,6 +257,33 @@ boot $OLDID
 GLASSINE_BI_AFTER_BODY='exit 9' $B rollback >/dev/null 2>&1
 ok "a rollback cut in its write: finished on the next boot" "[ \"\$(kv writing_op)\" = rollback ] && $B promote 2>/dev/null && oldslot && [ -z \"\$(kv writing)\" ] && [ \"\$(kv current_img)\" = $OLDID ]"
 
+echo "--- the record's clean-up damages the image just accepted (2026-12-10, Note Air)"
+# AFTER_RECORD: the write of the record "changed" the image (its header is gone);
+# AFTER_BODY: a rewrite's body step fails while FAILN counts down (the restore has no luck)
+scen_dmg() {
+    scen; try; boot $ID; rm -f $W/dmg $W/failn
+    export GLASSINE_BI_AFTER_RECORD='[ -e /c/dmg ] || { touch /c/dmg; echo $FAILN > /c/failn; dd if=/dev/zero of=$GLASSINE_BI_DEFAULT_DEV bs=4096 count=1 conv=notrunc,fsync 2>/dev/null; }'
+    export GLASSINE_BI_AFTER_BODY='if [ -e /c/dmg ]; then n=$(cat /c/failn); if [ $n -gt 0 ]; then echo $((n - 1)) > /c/failn; false; else true; fi; else true; fi'
+}
+FAILN=2; export FAILN
+scen_dmg; $B promote >/dev/null 2>&1
+ok "the restore fails every try: the accept checks the slot again and writes it, the header too" "holds $ID && [ -z \"\$(kv writing)\" ] && [ \"\$(kv current_img)\" = $ID ]"
+ok "... the slot is whole for the loader, and the record is cleared" "[ \"\$(recid)\" = none ]"
+FAILN=99; export FAILN
+scen_dmg; $B promote >/dev/null 2>&1
+ok "nothing writes the slot: the accept is not completed, writing stays, the slot is told bad" "! holds $ID && [ \"\$(kv writing)\" = $ID ] && [ \"\$(kv writing_op)\" = accept ] && $B status 2>/dev/null | grep -qx default_slot=bad"
+unset GLASSINE_BI_AFTER_BODY GLASSINE_BI_AFTER_RECORD; rm -f $W/dmg $W/failn
+ok "... the next boot's promote finishes it" "$B promote 2>/dev/null && holds $ID && [ -z \"\$(kv writing)\" ] && [ \"\$(kv current_img)\" = $ID ]"
+unset FAILN
+
+echo "--- the seed's log names what is missing"
+scen; try; boot $ID; gs_update $K current=; : > $W/log
+$B promote >/dev/null 2>&1
+ok "no current= in the state: the log says that, not that the image has no glassine.img=" "grep -q 'names no current release' $W/log && ! grep -q 'has no glassine.img=' $W/log"
+scen; try; boot $ID; : > $W/log
+printf 'junk' | dd of=$SLOT bs=1 seek=64 conv=notrunc 2>/dev/null; dd if=/dev/zero of=$SLOT bs=1 seek=64 count=448 conv=notrunc 2>/dev/null; $B promote >/dev/null 2>&1
+ok "an image with no glassine.img= in its command line: the log says that" "grep -q 'has no glassine.img= in its command line' $W/log"
+
 echo "--- writes that fail"
 scen; try; boot $ID; echo 2 > $W/cnt
 export GLASSINE_BI_AFTER_BODY='n=$(cat /c/cnt 2>/dev/null || echo 0); echo $((n - 1)) > /c/cnt; [ "$n" -le 0 ] || printf X | dd of="$2" bs=1 seek=5000 conv=notrunc,fsync 2>/dev/null; true'

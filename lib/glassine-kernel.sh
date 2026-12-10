@@ -191,14 +191,23 @@ gk_hdr_size() {
 gk_hdr_cmdline() { dd if="$1" bs=64 skip=1 count=8 2>/dev/null | tr -d '\000'; }
 gk_hdr_id() { gk_hdr_cmdline "$1" | sed -n 's/.*glassine[._]img=\([0-9a-f]*\).*/\1/p'; }
 
+# gk_wait_dev DEV: DEV is there (up to 5 s): a node that udev re-creates after a
+# write closed it is briefly absent, and a dd or a read of it fails at once
+gk_wait_dev() {
+    _wd=0
+    while [ ! -e "$1" ] && [ "$_wd" -lt 5 ]; do sleep 1; _wd=$((_wd + 1)); done
+    [ -e "$1" ]
+}
+
 # gk_put IMG DEV: IMG onto DEV (blocklist.md, "Writing the default slot"):
 # O_DIRECT, the first 4 KiB zeroed first and written last, so a cut write
-# leaves no header a bootloader would take; then read back with O_DIRECT. One
-# retry. 0 = DEV holds IMG.
+# leaves no header a bootloader would take; then read back with O_DIRECT (the
+# whole image, the header included). One retry. 0 = DEV holds IMG.
 gk_put() {
     _n=$(stat -c %s "$1") _sha=$(gk_sha "$1")
     touch "$TMP/glassine-bootimg.writing"       # the service's stop waits for it
     for _try in 1 2; do
+        gk_wait_dev "$2"
         if dd if=/dev/zero of="$2" bs=4096 count=1 conv=notrunc,fsync oflag=direct 2>/dev/null &&
             dd if="$1" of="$2" bs=4096 skip=1 seek=1 conv=sync,notrunc,fsync oflag=direct 2>/dev/null &&
             { [ "${GLASSINE_BI_TEST:-}" != 1 ] || [ -z "${GLASSINE_BI_AFTER_BODY:-}" ] || eval "$GLASSINE_BI_AFTER_BODY"; } &&
@@ -286,7 +295,15 @@ gk_bl_put() {
     [ "${GLASSINE_BI_TEST:-}" != 1 ] || [ -z "${GLASSINE_BI_AFTER_RECORD:-}" ] || eval "$GLASSINE_BI_AFTER_RECORD"
     gk_bl_read "$1" "$_rb" && cmp -s "$_rb" "$2" || _rr=1
     rm -f "$_rb"
-    if [ "$(gk_sha_dev "$1" "$_rlen")" != "$_rsha" ]; then
+    # a read that fails (the node briefly absent, a short read) is not a change of
+    # the image: read again before the slot is rewritten (a rewrite zeroes its header
+    # first, and a rewrite that fails leaves a slot that can't boot)
+    _rn=0 _rm=1
+    while [ "$_rn" -le 2 ]; do
+        [ "$(gk_sha_dev "$1" "$_rlen")" != "$_rsha" ] || { _rm=0; break; }
+        _rn=$((_rn + 1)); [ "$_rn" -gt 2 ] || { sleep 1; gk_wait_dev "$1"; }
+    done
+    if [ "$_rm" = 1 ]; then
         _rr=1
         if gk_put "$GK_RAM" "$1"; then log "record: the write changed the image in $1: its bytes are back"
         else log "record: the write changed the image in $1, and putting it back failed: the default slot cannot boot"
@@ -856,7 +873,8 @@ gk_seed_parts() {
 gk_seed_ok() {
     [ -n "$GK_RAM" ] || return 1
     _id=$(gk_hdr_id "$GK_RAM") _cur=$(k current)
-    [ -n "$_id" ] && [ -n "$_cur" ] || { log "seed: the default slot's image has no glassine.img=, or no current release: no rollback until the next accept"; return 1; }
+    [ -n "$_id" ] || { log "seed: the default slot's image has no glassine.img= in its command line: no rollback until the next accept"; return 1; }
+    [ -n "$_cur" ] || { log "seed: the default slot's image is $_id, but the state names no current release (current= in state/kernel is empty): not recorded, no rollback until the next accept"; return 1; }
     _ps=$(gk_u32 "$GK_RAM" 36) _ks=$(gk_u32 "$GK_RAM" 8)
     if ! dd if="$GK_RAM" bs="$_ps" skip=1 2>/dev/null | head -c "$_ks" | gunzip -c 2>/dev/null | grep -aqF "Linux version $_cur "; then
         log "seed: the default slot's kernel is not release $_cur: not recorded, no rollback until the next accept"
@@ -1395,15 +1413,31 @@ gk_accept_now() {
     1) gk_fail "default slot write"; return 1 ;;
     *) return 1 ;;
     esac
-    gk_complete
+    gk_complete || return 1
     log "accept: the default slot = $(k current) ($_ci); previous: $(k previous) ($(k previous_img))"
 }
 
 # gk_complete: what writing_op names, once the default slot holds the image
 # `writing` names (FR-010; kernel-artifacts.md, "A kernel trial"), in the
 # state write that clears writing and writing_op. 1 = not done (writing stays).
+# gk_default_holds ID: the default slot holds ID's image whole, header included,
+# read with O_DIRECT; not so, ID's file on the system partition is written again
+# (gk_put). 1 = the slot can't boot (logged, and the notice). Nothing to check for
+# the uefi hand-off (its default is a set on the boot partition).
+gk_default_holds() {
+    [ "$HANDOFF" != uefi ] && [ -n "$DEFDEV" ] || return 0
+    gk_slot_holds "$DEFDEV" "$1" && return 0
+    log "the default slot doesn't hold image $1 whole: writing it again"
+    if gk_img_ok "$1" && gk_put "$BI/$1.img" "$DEFDEV" && gk_slot_holds "$DEFDEV" "$1"; then return 0; fi
+    log "the default slot does not hold image $1 and writing it again failed: it cannot boot (writing=$1 stays)"
+    echo "The default boot slot could not be written. Keep the device on and charged, and get help before rebooting." \
+        > "$TMP/glassine-bootimg.notice" 2>/dev/null
+    return 1
+}
+
 gk_complete() {
     _w=$(k writing) _op=$(k writing_op)
+    case "$_op" in accept|rollback|repair) gk_default_holds "$_w" || return 1 ;; esac
     case "$_op" in
     accept)
         _rel=$(man "$_w" release); [ -n "$_rel" ] || _rel=$(k candidate)
@@ -1426,6 +1460,13 @@ gk_complete() {
     esac
     rm -f "$GK_STARTED"
     [ "$HANDOFF" != blocklist ] || gk_bl_settle
+    # the record's clean-up writes the same device: the image is checked again after
+    # it, and one that is not whole there is written again; failing that, the write
+    # is unfinished (writing back) and the next boot's promote finishes it
+    if ! gk_default_holds "$_w"; then
+        kset "writing=$_w" "writing_op=$_op"
+        return 1
+    fi
     [ "$HANDOFF" != uefi ] || gk_ue_settle || log "$_op: the loader record could not be written twice: old sets stay until the next writer"
     gk_prune
     log "$_op of image $_w completed"
