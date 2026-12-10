@@ -187,7 +187,7 @@ unset GLASSINE_BI_AFTER_PUT
 MI=$W/mark.img MR=$W/markrun MS=$W/marksys MW=$W/markbin
 mkdir -p $MR $MS/state $MW $W/markhealth
 RUNSET=1abb421e678cbd3b
-printf 'ROOT_LAYOUT=deployments\nBOOT_FORM=raw\nHANDOFF=\nCMDLINE="panic=10 loglevel=4"\n' > $MW/board.raw
+printf 'ROOT_LAYOUT=deployments\nBOOT_FORM=raw\nHANDOFF=\nBLOCKLIST_ABL_SHA256="aa bb"\nCMDLINE="panic=10 loglevel=4"\n' > $MW/board.raw
 printf 'ROOT_LAYOUT=deployments\nBOOT_FORM=raw\nHANDOFF=uefi\n' > $MW/board.rawuefi
 printf 'ROOT_LAYOUT=deployments\nBOOT_FORM=fat32\n' > $MW/board.bogus
 printf 'ROOT_LAYOUT=deployments\nHANDOFF=\n' > $MW/board.none

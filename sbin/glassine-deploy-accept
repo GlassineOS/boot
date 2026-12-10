@@ -72,7 +72,7 @@ UPTIME=${GLASSINE_ACCEPT_UPTIME:-/proc/uptime}
 MARK_TOOL=${GLASSINE_LOADER_MARK:-/usr/sbin/glassine-loader-mark}
 BOOTIMG=${GLASSINE_BOOTIMG:-/usr/sbin/glassine-bootimg}
 LOADER_UPDATE=${GLASSINE_LOADER_UPDATE:-/usr/sbin/glassine-loader-update}
-RUN_DIR=/run/glassine ACCEPT_AFTER=120 ACCEPT_HEALTH_DIR=/etc/glassine-bootimg/health.d SLOT_TOOL= SLOT_PIN=
+RUN_DIR=/run/glassine ACCEPT_AFTER=120 ACCEPT_HEALTH_DIR=/etc/glassine-bootimg/health.d SLOT_TOOL='' SLOT_PIN=''
 # shellcheck source=/dev/null
 [ -r "$CONF" ] && . "$CONF"
 

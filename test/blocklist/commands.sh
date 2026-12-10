@@ -112,6 +112,12 @@ fresh; bset BLOCKLIST_ABL_SHA256 deadbeef
 ok "a bootloader not known to read the record: refused" "! install && grep -q 'not one known' $W/err && nothing"
 fresh; bset BLOCKLIST_ABL_SHA256 ""
 ok "no known bootloader at all: refused" "! install && grep -q 'no bootloader build' $W/err && nothing"
+fresh; bset BLOCKLIST_ABL_SHA256 "\"deadbeef $ABLSHA\""
+ok "a quoted list (as the Note Air's board.conf has it), this build last: accepted" "install && [ \"\$(kv candidate)\" = 7.1.0-a ]"
+fresh; bset BLOCKLIST_ABL_SHA256 "\"$ABLSHA deadbeef\""
+ok "a quoted list, this build first: accepted" "install && [ \"\$(kv candidate)\" = 7.1.0-a ]"
+fresh; bset BLOCKLIST_ABL_SHA256 "\"deadbeef cafe\""
+ok "a quoted list without this build: refused" "! install && grep -q 'not one known' $W/err && nothing"
 fresh; $RAW clear $BOOTIMG loader >/dev/null 2>&1
 ok "the boot partition holds no loader: refused, nothing written" "! install && grep -q 'holds no loader' $W/err && nothing"
 fresh; dd if=/dev/zero of=$BOOTIMG bs=1M count=1 conv=notrunc 2>/dev/null
