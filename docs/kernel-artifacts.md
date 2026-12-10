@@ -1,19 +1,22 @@
 # Kernel artifacts: what a build hands to a device
 
-Status: **agreed design; partly implemented.** Built and host-tested, nothing run on a
-device ([specs/004](../specs/004-kernel-records/spec.md), phases 1 and 2): the kernel
-records, `glassine-bootimg` `install` (the `bootpart-test` hand-off), `status`, `cancel`,
+Status: **agreed design; partly implemented.** Built and host-tested
+([specs/004](../specs/004-kernel-records/spec.md), phases 1 and 2): the kernel
+records, `glassine-bootimg` `install`, `status`, `cancel`,
 `retry`, `accept`, `rollback`, the default-slot write, the interlocks with
 `glassine-deploy` and `glassine-hibernate`, the trial in the initramfs, and `promote`
-(finishing a cut write, `requested`, the verdict, a deferred install), and the `uefi`
-hand-off ([boot-partition.md](boot-partition.md), `test/bootpart`), `glassine-deploy
-receive --boot` and the `boot/` part of `bases remove` (`test/deploy`, `test/root`). Not
-built: the `blocklist` hand-off, the removal of unused modules by `bases remove`, the
-feature table (`conf/kernel-features`; until it exists,
+(finishing a cut write, `requested`, the verdict, a deferred install), the `uefi`
+hand-off ([boot-partition.md](boot-partition.md), `test/bootpart`), the `blocklist`
+hand-off ([blocklist.md](blocklist.md), `lib/glassine-blocklist`), `glassine-deploy
+receive --boot`, the `boot/` part of `bases remove` and the removal of unused module sets
+(`test/deploy`, `test/root`), and the device data seed on `DEVICE_PART` with the firmware
+bind ([boot.md](boot.md)). Run on a device: the `blocklist` hand-off on the Note Air
+(2026-12-10: a candidate tried and accepted; the broken-kernel cases are hub#57). Not
+built: the feature table (`conf/kernel-features`, hub#108; until it exists,
 `provides`, `features` and `needs` are empty, so rule 1 passes), and everything under
 "Not covered here". It builds on
-`glassine-deploy`'s `receive --modules`, `stage` and `bases remove`. Kernel updates stay
-paused on a device until its hand-off (below) exists. Once implemented, `images` builds to
+`glassine-deploy`'s `receive --modules`, `stage` and `bases remove`. A device takes kernel
+updates only through its hand-off (below). Once implemented, `images` builds to
 this page and the tools here consume it. Changes go through this repository
 first ([constitution](../.specify/memory/constitution.md), principle IV).
 
