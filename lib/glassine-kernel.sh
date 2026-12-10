@@ -557,6 +557,16 @@ gk_slot_holds() {
     [ "$(gk_sha_dev "$1" "$_sz")" = "$(man "$2" sha256)" ]
 }
 
+# gk_dep_base ID: the base deployment ID is on, from its meta on userdata (mounted at
+# GK_UDMNT, else read from GK_UDDEV with debugfs); empty when it can't be read
+gk_dep_base() {
+    _gdm="$GK_UDMNT/$USERDATA_PREFIX/deployments/$1/meta"
+    if [ -r "$_gdm" ]; then gs_kv "$_gdm" base
+    elif [ -n "$GK_UDDEV" ] && [ -b "$GK_UDDEV" ] && command -v debugfs >/dev/null 2>&1; then
+        debugfs -R "cat /$USERDATA_PREFIX/deployments/$1/meta" "$GK_UDDEV" 2>/dev/null | sed -n 's/^base=//p' | tail -n 1
+    fi
+}
+
 # gk_deploy_trial: why a deployment trial is pending (a staged deployment or a
 # deployment candidate), empty if none: one trial at a time
 gk_deploy_trial() {
@@ -1024,6 +1034,21 @@ gk_install() {
         case "$_prov" in *" $_n "*) ;; *) _miss="$_miss $_n" ;; esac
     done
     [ -z "$_miss" ] || die "install $_rel: the kernel doesn't provide what initramfs $_ird needs:$_miss"
+    # the kernel covers the deployments that boot next: the current one and a staged
+    # one (docs/kernel-artifacts.md, "Which combinations boot"); `previous` never
+    # blocks an update. A deployment whose base can't be read here (its meta is on
+    # userdata) is not checked: the kernel's trial is the net for it.
+    for _n in current staged; do
+        _cdep=$(gs_kv "$S/deploy" $_n)
+        [ -n "$_cdep" ] || continue
+        _cb=$(gk_dep_base "$_cdep")
+        if [ -z "$_cb" ] || [ ! -d "$SYS/bases/$_cb" ]; then
+            log "install $_rel: the base of $_n deployment $_cdep can't be read; coverage not checked"; continue
+        fi
+        _miss=$(gs_missing "$_md/kernel.manifest" "$SYS/bases/$_cb")
+        [ -z "$_miss" ] ||
+            die "install $_rel: the kernel doesn't cover the $_n deployment $_cdep (base $_cb): it needs $_miss. Nothing was written. Install a kernel that provides it, or move the deployment to another base first"
+    done
 
     # one trial at a time: during a deployment candidate, a staged deployment
     # or a kernel trial, the release waits in deferred, with the device tree

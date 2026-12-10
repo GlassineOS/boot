@@ -80,6 +80,7 @@ check:
 	sh test/blocklist/test.sh
 	sh test/bootpart/test.sh
 	sh test/bootraw/test.sh
+	sh test/features/test.sh
 	sh test/seed/test.sh
 	sh test/devmode/test.sh
 	sh test/reboot/test.sh

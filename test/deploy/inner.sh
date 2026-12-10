@@ -317,6 +317,30 @@ ok "a kernel candidate: select refuses, exit 8, names glassine-bootimg cancel, n
 ok "rollback: the kernel candidate cancelled first, said, then the previous selected" "$G rollback >/dev/null 2>$W/err && grep -q 'kernel candidate 7.1.0 is cancelled first' $W/err && [ -z \"\$(gs_kv $KF candidate)\$(gs_kv $KF candidate_img)\$(gs_kv $KF tries)\$(gs_kv $KF requested)\" ] && [ \"\$(gs_kv $KF current)\" = 7.0.0 ] && [ \"\$(gs_kv \$D candidate)\" = d1 ]"
 cp $W/before $D; rm $KF
 
+# the current kernel covers the deployment (the feature table, exit 8)
+MM=$W/sysmnt/modules/7.0.0; mkdir -p $MM
+printf 'format=1\nrelease=7.0.0\nprovides=btrfs overlayfs\n' > $MM/kernel.manifest
+printf 'current=7.0.0\n' > $KF
+BM() { mkdir -p $W/sysmnt/bases/$1/usr/share/glassine; printf 'format=1\nneeds=%s\nfeatures=1\n' "$2" > $W/sysmnt/bases/$1/usr/share/glassine/base.manifest; }
+BM v3.22.4 'btrfs gpu-a5xx zram-writeback'
+ok "a base the kernel doesn't cover: select refuses, exit 8, names the missing features and glassine-bootimg rollback, nothing changed" "$G select d4 2>$W/err; [ \$? = 8 ] && grep -q 'needs gpu-a5xx zram-writeback' $W/err && ! grep -q 'needs btrfs' $W/err && grep -q 'glassine-bootimg rollback' $W/err && cmp -s $D $W/before"
+BM v3.22.1 'gpu-a5xx'
+printf 'current=7.0.0\ncandidate=7.1.0\ncandidate_img=abcd\ntries=1\n' > $KF
+ok "rollback to a base the kernel doesn't cover: exit 8, and the kernel candidate is not cancelled first" "$G rollback 2>$W/err; [ \$? = 8 ] && grep -q 'needs gpu-a5xx' $W/err && [ \"\$(gs_kv $KF candidate)\" = 7.1.0 ] && cmp -s $D $W/before"
+printf 'current=7.0.0\n' > $KF
+BM v3.22.4 'btrfs overlayfs'
+ok "a base whose needs the kernel provides: select goes on" "$G select d4 >/dev/null 2>&1 && [ \"\$(gs_kv \$D candidate)\" = d4 ]"
+cp $W/before $D
+BM v3.22.4 ''
+ok "a base manifest with empty needs: select goes on" "$G select d4 >/dev/null 2>&1 && [ \"\$(gs_kv \$D candidate)\" = d4 ]"
+cp $W/before $D
+rm $W/sysmnt/bases/v3.22.4/usr/share/glassine/base.manifest
+ok "a base without a manifest: select goes on" "$G select d4 >/dev/null 2>&1 && [ \"\$(gs_kv \$D candidate)\" = d4 ]"
+cp $W/before $D
+BM v3.22.4 'btrfs'; rm $KF
+ok "no kernel record and a base with needs: the running kernel's manifest is missing, so not covered (exit 8)" "GLASSINE_UNAME=9.9.9 $G select d4 2>/dev/null; [ \$? = 8 ] && cmp -s $D $W/before"
+rm -rf $W/sysmnt/modules $W/sysmnt/bases/v3.22.4/usr/share/glassine $W/sysmnt/bases/v3.22.1/usr/share
+
 # refusals must leave the state alone
 printf 'S1SUSPEND\000' | dd of=$U/swap/hibernate bs=1 seek=4086 conv=notrunc 2>/dev/null
 ok "hibernated: select refuses, exit 4, state unchanged" "$G select d4 2>/dev/null </dev/null; [ \$? = 4 ] && cmp -s $D $W/before && [ \"\$(st hibernated)\" = yes ]"
@@ -505,6 +529,17 @@ mkdir -p $W/shimdf; printf '#!/bin/sh\necho "Filesystem 1024-blocks Used Availab
 gs_update $D candidate= tries=0 staged=; rm -rf $U/deployments/s $U/deployments/$R2; cp $D $W/before; ls $U/deployments > $W/dbefore
 ok "stage: less free space than the replay needs: exit 5, said with both numbers, nothing staged" "PATH=$W/shimdf:\$PATH GLASSINE_DEPLOY_APK=$W/apkstub $G stage gb --yes </dev/null 2>$W/err; [ \$? = 5 ] && grep -q 'KiB needed, 20000 KiB free; nothing staged' $W/err && cmp -s $D $W/before && ls $U/deployments | cmp -s - $W/dbefore"
 ok "stage --no-replay: no space check" "PATH=$W/shimdf:\$PATH $G stage gb --no-replay --yes </dev/null >/dev/null 2>&1 && [ -n \"\$(gs_kv \$D staged)\" ]"
+# the current kernel covers the base: stage and reset refuse with exit 8 (nothing staged)
+mkdir -p $W/sysmnt/modules/7.0.0 $W/sysmnt/bases/gb/usr/share/glassine
+printf 'format=1\nrelease=7.0.0\nprovides=btrfs\n' > $W/sysmnt/modules/7.0.0/kernel.manifest
+printf 'current=7.0.0\n' > $W/sysmnt/state/kernel
+printf 'format=1\nneeds=btrfs gpu-a5xx\nfeatures=1\n' > $W/sysmnt/bases/gb/usr/share/glassine/base.manifest
+gs_update $D candidate= tries=0 staged=; cp $D $W/before; ls $U/deployments > $W/dbefore
+ok "stage a base the kernel doesn't cover: exit 8, names gpu-a5xx and glassine-bootimg rollback, nothing staged" "GLASSINE_DEPLOY_APK=$W/apkstub $G stage gb --yes </dev/null 2>$W/err; [ \$? = 8 ] && grep -q 'needs gpu-a5xx' $W/err && ! grep -q 'needs btrfs' $W/err && grep -q 'glassine-bootimg rollback' $W/err && cmp -s $D $W/before && ls $U/deployments | cmp -s - $W/dbefore"
+ok "reset on such a base: exit 8, also --now, nothing staged" "$G reset --yes </dev/null 2>$W/err; a=\$?; $G reset --now --yes </dev/null 2>/dev/null; [ \$a\$? = 88 ] && grep -q 'glassine-bootimg rollback' $W/err && cmp -s $D $W/before && ls $U/deployments | cmp -s - $W/dbefore"
+printf 'format=1\nneeds=btrfs\nfeatures=1\n' > $W/sysmnt/bases/gb/usr/share/glassine/base.manifest
+ok "stage a covered base: goes on" "PATH=$W/shimdf:\$PATH $G stage gb --no-replay --yes </dev/null >/dev/null 2>&1 && [ -n \"\$(gs_kv \$D staged)\" ]"
+rm -rf $W/sysmnt/modules $W/sysmnt/state/kernel $W/sysmnt/bases/gb/usr
 unset GLASSINE_DEPLOY_MOUNTINFO
 
 # --- receive --boot: device trees and initramfs into boot/ -------------------------

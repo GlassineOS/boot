@@ -208,12 +208,22 @@ gs_kernel_word() {
 # kernel's manifest doesn't provide; a base without a manifest needs nothing).
 gs_covers() {
     [ -d "$1/modules/$3" ] || { echo modules; return 0; }
-    _gs_need=$(gs_kv "$2/usr/share/glassine/base.manifest" needs)
-    [ -n "$_gs_need" ] || return 0
-    _gs_prov=" $(gs_kv "$1/modules/$3/kernel.manifest" provides) "
-    for _gs_n in $_gs_need; do
-        case "$_gs_prov" in *" $_gs_n "*) ;; *) echo not-covered; return 0 ;; esac
+    [ -z "$(gs_missing "$1/modules/$3/kernel.manifest" "$2")" ] || echo not-covered
+}
+
+# gs_missing KMANIFEST BASEDIR: the features the base at BASEDIR needs (its base
+# manifest's needs=) that the kernel manifest KMANIFEST doesn't provide, space-separated
+# in the base's order; nothing when covered (a base without a manifest, or with no needs,
+# needs nothing). Names are compared, never versions: a name the kernel doesn't list
+# counts as not provided.
+gs_missing() {
+    _gs_mn=$(gs_kv "$2/usr/share/glassine/base.manifest" needs)
+    [ -n "$_gs_mn" ] || return 0
+    _gs_mp=" $(gs_kv "$1" provides) " _gs_mm=''
+    for _gs_mx in $_gs_mn; do
+        case "$_gs_mp" in *" $_gs_mx "*) ;; *) _gs_mm="$_gs_mm${_gs_mm:+ }$_gs_mx" ;; esac
     done
+    echo "$_gs_mm"
 }
 
 # gs_power_ok PSDIR MIN: a charger online, or a battery at MIN percent or more; no

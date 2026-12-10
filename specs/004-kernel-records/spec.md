@@ -181,8 +181,8 @@ row gives as none doesn't apply on that kind.
 - **FR-006** Before the hand-off, `install` checks rule 1 (`provides` covers the
   initramfs's `needs`) and rule 2 (the size limit of the hand-off kind; for a partition
   slot the slot size, where the packer also checks `PART_SIZE` and `RAMDISK_MAX`) of
-  "Which combinations boot". The deployment coverage checks wait for
-  the feature table (not in this feature).
+  "Which combinations boot". The deployment coverage check (the kernel covers the
+  current and a staged deployment) follows rule 1 in `install`; it is hub#108.
 - **FR-007** `HANDOFF` is read from board.conf: `bootpart-test` (FR-008), empty (refuse),
   `blocklist` (refuse until hub#56), `uefi` (the hand-off of 010, FR-025 there; refuse
   until it is built), anything else (refuse).
@@ -336,8 +336,8 @@ row gives as none doesn't apply on that kind.
 
 - `receive --boot`, and `bases remove` for `boot/` files; the removal of unused module
   sets (002 FR-008).
-- The feature table (`conf/kernel-features`), the `provides`/`needs` coverage of a
-  deployment, and exit 8 "not covered by the current kernel".
+- ~~The feature table, the coverage of a deployment and exit 8 "not covered by the
+  current kernel"~~: built later (hub#108; `conf/kernel-features`).
 - The `DEVICE_PART` seed.
 - `glassine-hibernate`'s refusal while `DEVICE_PART` is read-write (it comes with the
   seed).

@@ -11,10 +11,11 @@ hand-off ([blocklist.md](blocklist.md), `lib/glassine-blocklist`), `glassine-dep
 receive --boot`, the `boot/` part of `bases remove` and the removal of unused module sets
 (`test/deploy`, `test/root`), and the device data seed on `DEVICE_PART` with the firmware
 bind ([boot.md](boot.md)). Run on a device: the `blocklist` hand-off on the Note Air
-(2026-12-10: a candidate tried and accepted; the broken-kernel cases are hub#57). Not
-built: the feature table (`conf/kernel-features`, hub#108; until it exists,
-`provides`, `features` and `needs` are empty, so rule 1 passes), and everything under
-"Not covered here". It builds on
+(2026-12-10: a candidate tried and accepted; the broken-kernel cases are hub#57). Also
+built: the feature table (`conf/kernel-features`, `lib/glassine-kernel-features`, hub#108),
+the coverage check in `install` and exit 8 for an uncovered deployment in `select`,
+`rollback`, `stage` and `reset` (`test/features`, `test/bootimg`, `test/deploy`). Not
+built: everything under "Not covered here". It builds on
 `glassine-deploy`'s `receive --modules`, `stage` and `bases remove`. A device takes kernel
 updates only through its hand-off (below). Once implemented, `images` builds to
 this page and the tools here consume it. Changes go through this repository
@@ -578,6 +579,16 @@ writes it by hand. **A name keeps its meaning forever:** a new feature gets a ne
 dropped one is never reused, and `features` only counts additions. The checks compare
 names, never versions: a name the older side's table doesn't know counts as not provided.
 So a kernel and a base built with different table versions still compare.
+
+**The table's format** is one line per feature, after `features=<N>`: `NAME OPTION=VALUE
+[OPTION=VALUE ...]`. `OPTION` is a kernel config option (`CONFIG_...`), `VALUE` is `y`
+(built in), `m` (a module) or `y|m`; every condition on the line must hold in the `.config`,
+and an option the `.config` doesn't set holds no value. Blank lines and `#` comments are
+ignored. `lib/glassine-kernel-features derive TABLE CONFIG` prints the manifest's
+`provides=` (names in table order) and `features=` lines, `check TABLE` validates the
+table; `images` runs `derive` on the final `.config`. A base's `needs` are names from the
+same table, which `images` takes from the stages of the base's chain, and its
+`features` is the table version of the initramfs build in the same image.
 
 ## Which combinations boot
 
