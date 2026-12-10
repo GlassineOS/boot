@@ -99,9 +99,9 @@ rm -rf $U/deployments/dx
 # --- the machine id: a base's copy is replaced once, the device's own never ---
 ID1=0123456789abcdef0123456789abcdef
 ID2=fedcba9876543210fedcba9876543210
-mkbase() { btrfs -q subvolume create $S/bases/$1; mkdir -p $S/bases/$1/etc $S/bases/$1/var/lib/dbus; [ -z "$2" ] || { echo $2 > $S/bases/$1/etc/machine-id; echo $2 > $S/bases/$1/var/lib/dbus/machine-id; }; btrfs property set -ts $S/bases/$1 ro true; }
+mkmidbase() { btrfs -q subvolume create $S/bases/$1; mkdir -p $S/bases/$1/etc $S/bases/$1/var/lib/dbus; [ -z "$2" ] || { echo $2 > $S/bases/$1/etc/machine-id; echo $2 > $S/bases/$1/var/lib/dbus/machine-id; }; btrfs property set -ts $S/bases/$1 ro true; }
 mkdep() { mkdir -p $U/deployments/$1/switch $U/deployments/$1/work; printf 'base=%s\nkind=install\n' $2 > $U/deployments/$1/meta; }
-mkbase bm $ID1; mkbase be ''
+mkmidbase bm $ID1; mkmidbase be ''
 mkdep dm bm; mkdep de be
 ok "machine-id: the base's copy is replaced, said, the base untouched" "gr_assemble $S $U dm $R 2>$W/mlog && NEW=\$(cat $R/etc/machine-id) && [ \"\$NEW\" != $ID1 ] && echo \"\$NEW\" | grep -qx '[0-9a-f]\{32\}' && [ \"\$(cat $R/var/lib/dbus/machine-id)\" = \"\$NEW\" ] && grep -q 'machine-id: it was the copy of a base' $W/mlog && [ \"\$(cat $S/bases/bm/etc/machine-id)\" = $ID1 ]"
 NEWID=$(cat $R/etc/machine-id)
