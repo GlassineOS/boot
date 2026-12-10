@@ -65,6 +65,11 @@ ACCEPT_HEALTH_DIR=/etc/glassine-bootimg/health.d
 # Dual-boot boards: the same healthy boot marks the booted bootloader slot
 # successful through glassine-slot (empty = off, e.g. a board without A/B).
 SLOT_TOOL=
+# The slot this device's GlassineOS lives in (a or b; empty = off, needs SLOT_TOOL):
+# an accepted start on that slot while the bootloader's next slot is the other one
+# (a stray set-active: the loader still started this system) pins it again with
+# glassine-slot set-active <slot> --successful. No write when the GPT names it already.
+SLOT_PIN=
 
 # Hibernation (glassine-hibernate): the swap file's size in MiB (empty = half
 # the RAM), the free space setup leaves on userdata, and the board's hook
