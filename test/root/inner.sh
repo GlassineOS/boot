@@ -96,6 +96,32 @@ btrfs property set -fts $S/modules/7.3.1 ro false; btrfs -q subvolume delete $S/
 ok "a deployment whose base is missing: refused, nothing mounted" "mkdir -p $U/deployments/dx && echo base=gone > $U/deployments/dx/meta && ! gr_assemble $S $U dx $R 2>/dev/null && ! grep -q \" $R\" /proc/mounts"
 rm -rf $U/deployments/dx
 
+# --- the machine id: a base's copy is replaced once, the device's own never ---
+ID1=0123456789abcdef0123456789abcdef
+ID2=fedcba9876543210fedcba9876543210
+mkbase() { btrfs -q subvolume create $S/bases/$1; mkdir -p $S/bases/$1/etc $S/bases/$1/var/lib/dbus; [ -z "$2" ] || { echo $2 > $S/bases/$1/etc/machine-id; echo $2 > $S/bases/$1/var/lib/dbus/machine-id; }; btrfs property set -ts $S/bases/$1 ro true; }
+mkdep() { mkdir -p $U/deployments/$1/switch $U/deployments/$1/work; printf 'base=%s\nkind=install\n' $2 > $U/deployments/$1/meta; }
+mkbase bm $ID1; mkbase be ''
+mkdep dm bm; mkdep de be
+ok "machine-id: the base's copy is replaced, said, the base untouched" "gr_assemble $S $U dm $R 2>$W/mlog && NEW=\$(cat $R/etc/machine-id) && [ \"\$NEW\" != $ID1 ] && echo \"\$NEW\" | grep -qx '[0-9a-f]\{32\}' && [ \"\$(cat $R/var/lib/dbus/machine-id)\" = \"\$NEW\" ] && grep -q 'machine-id: it was the copy of a base' $W/mlog && [ \"\$(cat $S/bases/bm/etc/machine-id)\" = $ID1 ]"
+NEWID=$(cat $R/etc/machine-id)
+gr_umount $R
+ok "machine-id: the next boot keeps the new one, says nothing" "gr_assemble $S $U dm $R 2>$W/mlog && [ \"\$(cat $R/etc/machine-id)\" = $NEWID ] && ! grep -q machine-id $W/mlog"
+gr_umount $R
+ok "machine-id: an ID of the device's own is never touched" "mkdep dd bm && mkdir -p $U/deployments/dd/switch/etc && echo $ID2 > $U/deployments/dd/switch/etc/machine-id && gr_assemble $S $U dd $R 2>$W/mlog && [ \"\$(cat $R/etc/machine-id)\" = $ID2 ] && ! grep -q machine-id $W/mlog"
+gr_umount $R
+ok "machine-id: a base without one: nothing made, nothing touched" "gr_assemble $S $U de $R 2>$W/mlog && [ ! -s $R/etc/machine-id ] && ! grep -q machine-id $W/mlog"
+gr_umount $R
+ok "machine-id: an ID carried from an older base that is still there is found" "mkdep dc be && mkdir -p $U/deployments/dc/switch/etc && echo $ID1 > $U/deployments/dc/switch/etc/machine-id && gr_assemble $S $U dc $R 2>$W/mlog && [ \"\$(cat $R/etc/machine-id)\" != $ID1 ] && grep -q 'machine-id: it was the copy of a base' $W/mlog"
+gr_umount $R
+ok "machine-id: the bare boot replaces it too" "gr_assemble_bare $S bm $R 2>$W/mlog && [ \"\$(cat $R/etc/machine-id)\" != $ID1 ] && [ -s $R/etc/machine-id ]"
+gr_umount $R
+ok "machine-id: a failed write: said, the boot goes on" "mkdep dm2 bm && (mv() { return 1; }; gr_assemble $S $U dm2 $R) 2>$W/mlog && grep -q 'could not be replaced' $W/mlog && [ \"\$(cat $R/etc/machine-id)\" = $ID1 ]"
+gr_umount $R
+for d in dm de dd dc dm2; do rm -rf $U/deployments/$d; done
+for b in bm be; do btrfs property set -ts $S/bases/$b ro false; btrfs -q subvolume delete $S/bases/$b; done
+ok "machine-id: the other tests' base is unchanged" "[ \"\$(basesum)\" = \"\$SUM0\" ]"
+
 # --- no userdata: the base + a tmpfs upper ---------------------------------------
 ok "gr_assemble_bare: the base, writable /etc" "gr_assemble_bare $S b1 $R && [ \"\$(cat $R/etc/motd)\" = welcome ] && echo t > $R/etc/motd && ro $R/usr/bin/z"
 gr_umount $R
