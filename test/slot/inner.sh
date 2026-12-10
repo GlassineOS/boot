@@ -147,6 +147,33 @@ ok "busy: exit 6" "flock $I sh -c 'GLASSINE_SLOT_CMDLINE=$W/cmdline $W/glassine-
 mkdisk
 ok "a read-back mismatch: exit 1, says so" "GLASSINE_SLOT_TEST_CUT=readback S set-active b; [ \$? = 1 ] && grep -q 'read-back mismatch' $W/out"
 
+# the default disk (no --disk): boot_a's disk, found as a block node whose own number matches
+# the sysfs parent's, in /dev or /dev/block (recovery's ueventd has only /dev/block). The test
+# root is a tree of fake nodes and links; opening such a node fails (ENXIO, or EPERM under a container device cgroup), which proves
+# the lookup found it. 179:0 = the disk, 179:1 = boot_a.
+R=$W/root; rm -rf $R; mkdir -p $R/dev/block/by-name
+if mknod $R/dev/block/mmcblk9p1 b 179 1 2>/dev/null; then
+mkdir -p $R/sys/devices/mmcblk9 $R/sys/dev/block
+ln -s mmcblk9p1 $R/dev/block/by-name/boot_a 2>/dev/null; rm -f $R/dev/block/by-name/boot_a; ln -s ../mmcblk9p1 $R/dev/block/by-name/boot_a
+mkdir -p $R/sys/devices/mmcblk9/mmcblk9p1; echo 179:0 > $R/sys/devices/mmcblk9/dev; echo 179:1 > $R/sys/devices/mmcblk9/mmcblk9p1/dev
+ln -s ../../devices/mmcblk9/mmcblk9p1 $R/sys/dev/block/179:1
+D() { GLASSINE_SLOT_ROOT=$R GLASSINE_SLOT_CMDLINE=$W/cmdline $W/glassine-slot "$@" > $W/out 2>&1; }
+cmdline a
+ok "default disk: no node at all: exit 3" "D status; [ \$? = 3 ] && grep -q 'no boot_a partition found' $W/out"
+mknod $R/dev/block/mmcblk9 b 179 0
+ok "default disk: only /dev/block/<disk> (recovery): found" "D status; grep -q \"glassine-slot: $R/dev/block/mmcblk9: \" $W/out"
+mkdir -p $R/dev; mknod $R/dev/mmcblk9 b 179 0
+ok "default disk: /dev/<disk> present too: /dev first" "D status; grep -q \"glassine-slot: $R/dev/mmcblk9: \" $W/out"
+rm -f $R/dev/mmcblk9; rm -f $R/dev/block/mmcblk9; mknod $R/dev/block/mmcblk9 b 179 7
+ok "default disk: a node of the right name but another number: refused" "D status; [ \$? = 3 ] && grep -q 'no boot_a partition found' $W/out"
+rm -f $R/dev/block/mmcblk9; mknod $R/dev/block/179:0 b 179 0
+ok "default disk: the /dev/block/<major>:<minor> node is taken when the name has none" "D status; grep -q \"glassine-slot: $R/dev/block/179:0: \" $W/out"
+rm -f $R/dev/block/179:0; touch $R/dev/block/mmcblk9
+ok "default disk: a regular file of that name is no disk" "D status; [ \$? = 3 ] && grep -q 'no boot_a partition found' $W/out"
+else
+    echo "skip default disk (no mknod: not root)"
+fi
+
 # the plain build (what make installs) has no test hooks
 mkdisk; cmdline b
 ok "plain build: GLASSINE_SLOT_TEST_CUT does nothing, the write completes" "GLASSINE_SLOT_TEST_CUT=backup GLASSINE_SLOT_CMDLINE=$W/cmdline $W/glassine-slot.plain --disk $I set-active b > $W/out 2>&1 && grep -q done $W/out && sgdisk -v $I | grep -q 'No problems found'"

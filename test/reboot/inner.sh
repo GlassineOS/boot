@@ -83,6 +83,27 @@ rm -f $W/run/reason; echo 3 > $W/can.rc
 ok "recovery where the loader takes none (no record): the reason, as before" "rc recovery && [ \"\$(cat $W/run/reason)\" = recovery ] && [ \"\$(cat $C)\" = 'mark can-request recovery
 init-reboot ' ]"
 rm -f $W/run/reason; echo 0 > $W/can.rc; echo 0 > $W/mark.rc
+# other:android: the parent's other system once (loader-mark's request, then a plain reboot)
+echo 0 > $W/mark.rc; echo 0 > $W/can.rc; rm -f $W/run/reason
+ok "other:android where the loader takes it: can-request, the request, a plain reboot, no reason file" "rc other:android && [ \"\$(cat $C)\" = 'mark can-request other:android
+mark request other:android
+init-reboot ' ] && [ ! -e $W/run/reason ]"
+echo 3 > $W/can.rc
+ok "other:android where the loader takes none (old loader, board): exit 3, said, no request, no reboot" "rc other:android; [ \$? = 3 ] && [ \"\$(cat $C)\" = 'mark can-request other:android' ] && grep -q 'takes no other:android request' $W/err"
+echo 0 > $W/can.rc; echo 3 > $W/mark.rc
+ok "other:android, the request refused (3): exit 3, no reboot" "rc other:android; [ \$? = 3 ] && ! grep -q init-reboot $C"
+echo 1 > $W/mark.rc
+ok "other:android, the request not written: exit 1, no reboot" "rc other:android; [ \$? = 1 ] && ! grep -q init-reboot $C"
+echo 0 > $W/mark.rc
+ok "other:android, the reboot doesn't start: exit 1, the request taken back" "GLASSINE_INIT_REBOOT=$W/bin/init-fail rc other:android; [ \$? = 1 ] && [ \"\$(cat $C)\" = 'mark can-request other:android
+mark request other:android
+init-reboot-fail 
+mark request clear' ]"
+ok "other:android without glassine-loader-mark: exit 3, no reboot" "GLASSINE_LOADER_MARK=$W/none rc other:android; [ \$? = 3 ] && [ ! -s $C ]"
+ok "other: with a bad name (empty, upper case): exit 2, nothing called" "rc other: ; a=\$?; rc other:Android; [ \$a\$? = 22 ] && [ ! -s $C ]"
+ok "other:android with -f (reboot -f): the request, then the forced init reboot" "GLASSINE_REBOOT_FORCE=1 rc other:android && [ \"\$(cat $C)\" = 'mark can-request other:android
+mark request other:android
+init-reboot ' ]"
 ok "bootloader: no loader request" "rc bootloader && ! grep -q mark $C && [ \"\$(cat $W/run/reason)\" = bootloader ]"
 rm -f $W/run/reason
 ok "reboot menu end to end: the request, then busybox reboot" \

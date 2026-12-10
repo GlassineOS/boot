@@ -348,6 +348,19 @@ successful by its own system.
 | `mark-successful [a\|b]` | the booted slot (default) works: successful, no tries counted (tries back to 7); no write when it already is |
 | `reset-tries [a\|b]` | not successful again with 7 tries: after a kernel update in that slot |
 
+`set-active` makes a slot the parent's default **permanently**. Where the loader runs only on
+one slot (the dual-boot Note Air: the loader on slot B), switching to the other slot's system
+this way takes the loader, the start menu and the recovery hand-over out of every later
+start; a restart into the other system once is `reboot other:android`
+(`glassine-reboot-clean`, a loader request; [handback.md](handback.md#the-other-system)).
+
+With no `--disk` the tool finds the disk of
+`boot_a` through `/dev/block/by-name/boot_a` (or `/dev/disk/by-partlabel/boot_a`), takes
+that partition's parent from sysfs and opens the disk node in `/dev/<disk>`, then in
+`/dev/block/<disk>` (a recovery's device manager has only the second), then
+`/dev/block/<major>:<minor>`, each accepted only when it is a block device with the
+disk's own major and minor.
+
 ABL's `set_active` does more than the attributes when the slot changes: it swaps
 the partition type GUIDs of each `_a`/`_b` pair, and on UFS it switches the boot LUN.
 At boot it refuses a slot whose `boot` partition has the type GUID of that slot's
