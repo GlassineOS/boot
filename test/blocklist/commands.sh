@@ -263,7 +263,7 @@ echo "--- the record's clean-up damages the image just accepted (2026-12-10, Not
 scen_dmg() {
     scen; try; boot $ID; rm -f $W/dmg $W/failn
     export GLASSINE_BI_AFTER_RECORD='[ -e /c/dmg ] || { touch /c/dmg; echo $FAILN > /c/failn; dd if=/dev/zero of=$GLASSINE_BI_DEFAULT_DEV bs=4096 count=1 conv=notrunc,fsync 2>/dev/null; }'
-    export GLASSINE_BI_AFTER_BODY='if [ -e /c/dmg ]; then n=$(cat /c/failn); [ "$n" -gt 0 ] || true; if [ "$n" -gt 0 ]; then echo $((n - 1)) > /c/failn; false; else true; fi; else true; fi'
+    export GLASSINE_BI_AFTER_BODY='if [ -e /c/dmg ]; then n=$(cat /c/failn); if [ $n -gt 0 ]; then echo $((n - 1)) > /c/failn; false; else true; fi; else true; fi'
 }
 FAILN=2; export FAILN
 scen_dmg; $B promote >/dev/null 2>&1
