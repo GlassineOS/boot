@@ -206,7 +206,7 @@ write; the loader runs when no system does.
 | `previous`, `previous_rec` | the previous set, or both empty | with `default` |
 | `trial`, `trial_rec` | the trial set, or both empty | `glassine-bootimg` (install sets them; accept, cancel and a failed trial clear them) |
 | `recovery`, `recovery_rec` | the recovery image in `\glassine\recovery\` | the installer; the recovery's update; the repair |
-| `request` | empty, `trial`, `recovery` or `menu` | set by `glassine-bootimg reboot-test` (`trial`), by `reboot recovery` (`recovery`) and, on a machine whose loader shows the start menu under a parent, by the running system's "reboot to the start menu" (`reboot menu`, `menu`; [handback.md](handback.md#the-start-menu)); both through `glassine-loader-mark request` (below); cleared by the loader before it acts on it; cleared by the running system when it finds one the loader left (a loader that can't write). A PC's loader takes no `menu` request (its list opens with a key at power-on) |
+| `request` | empty, `trial`, `recovery`, `menu` or `other:<name>` | set by `glassine-bootimg reboot-test` (`trial`), by `reboot recovery` (`recovery`) and, on a machine whose loader shows the start menu under a parent, by the running system's "reboot to the start menu" (`reboot menu`, `menu`; [handback.md](handback.md#the-start-menu)); both through `glassine-loader-mark request` (below); cleared by the loader before it acts on it; cleared by the running system when it finds one the loader left (a loader that can't write). A PC's loader takes no `menu` request (its list opens with a key at power-on). `other:<name>` (`other:android`): the parent's other system once, written by `reboot other:android` (`glassine-reboot-clean`); the loader clears it and answers `boot=other:<name>` when the record's `other` is that name and the parent announced it, else clears it and goes by the count ([handback.md](handback.md#the-other-system)) |
 | `unmarked` | the count of starts not marked healthy, decimal | the loader (one more, before it starts the default or the previous set); the boot-success step (`0`: the healthy mark); the shutdown step (one less, 010 FR-012); the recovery (`0`, 010 FR-014) |
 | `started` | id of the set the loader started last | the loader, in the same write as the count or the cleared request |
 | `started_why` | why: `default`, `limit` (the previous set, because the count reached the limit), `choice` (the previous kernel set, picked in the list), `request` (a trial) | the loader, with `started` |
@@ -253,8 +253,8 @@ write; the loader runs when no system does.
   writes the record with `request` empty, and `started` and `started_why=request` for a
   trial, and only after that write is flushed and read back does it start the trial set
   or the recovery. A trial start is not counted.
-- **The running system's requests** (`glassine-loader-mark request menu|recovery|clear`,
-  run by `glassine-reboot-clean menu|recovery` before a plain reboot) are one write of the
+- **The running system's requests** (`glassine-loader-mark request menu|recovery|other:NAME|clear`,
+  run by `glassine-reboot-clean menu|recovery|other:NAME` before a plain reboot) are one write of the
   record that changes `request` alone, under the state lock, then a read of the record
   again: the request counts only when the record in use holds it and both slots are valid,
   the record the loader takes a request from. A request already there with both slots
@@ -268,7 +268,14 @@ write; the loader runs when no system does.
   reboot can't be started after it. `reboot recovery` uses the parent's own recovery
   request (the reboot reason) where the board keeps no loader record or the write fails,
   never both: a parent that went to its recovery by its reason would leave the request
-  for the next start.
+  for the next start. `other:NAME` is written only under a parent (the raw form), where the
+  board's `LOADER_OTHER` is NAME, the loader package's release file
+  (`/usr/share/glassine/loader/release`) names loader 0.5.5 or later, and the loader in the
+  region is byte for byte that package's `loader.efi` (a loader that doesn't take it would
+  leave the request in the record); else exit 3, nothing written, and `can-request other:NAME`
+  says the same without a write. `reboot other:android` then has no slot or GPT write at all:
+  it replaces the old way of switching `glassine-slot` to the other system, which stays the
+  other system's own permanent default.
 - **The deployment list** holds the deployments the loader's list offers (010 FR-040):
   the previous one first, then the candidate, the last failed one and the kept ones,
   newest first. `<state>` is `previous`, `candidate`, `failed` or `kept`. `<label>` is

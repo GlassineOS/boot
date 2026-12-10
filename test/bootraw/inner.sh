@@ -244,6 +244,38 @@ ok "request recovery replaces it (the person's last choice)" "mark request recov
 ok "request clear: the loader reads no request" "mark request clear 2>$W/err && [ -z \"\$(rec request)\" ] && grep -q 'request=recovery cleared' $W/err"
 cp $MI $W/m1
 ok "request clear with none: nothing written" "mark request clear 2>/dev/null && cmp -s $MI $W/m1"
+# request other:NAME (the parent's other system once; loader 0.5.5): only where the board names
+# the system, the package's loader release is 0.5.5 or later and the region holds that loader
+printf 'ROOT_LAYOUT=deployments\nBOOT_FORM=raw\nHANDOFF=\nLOADER_OTHER=android\nCMDLINE="panic=10 loglevel=4"\n' > $MW/board.other
+LD=$W/ldir; mkdir -p $LD
+export GLASSINE_LOADER_DIR=$LD
+setrel() { printf 'loader=v%s\nloader_sha256=00\n' "$1" > $LD/release; }
+omark() { MBOARD=$MW/board.other mark "$@"; }
+mstartl; cp $W/l5000 $LD/loader.efi; setrel 0.5.5; cp $MI $W/m0
+ok "can-request other:android: 0, nothing written" "omark can-request other:android && cmp -s $MI $W/m0"
+ok "can-request other:android on a board that doesn't name it (LOADER_OTHER empty): 3" "mark can-request other:android; [ \$? = 3 ]"
+ok "can-request other:windows (the board names android): 3" "omark can-request other:windows; [ \$? = 3 ]"
+ok "request other: usage (empty name, upper case, 32 bytes): 2, nothing written" "omark request other: 2>/dev/null; a=\$?; omark request other:Android 2>/dev/null; b=\$?; omark request other:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 2>/dev/null; [ \$a\$b\$? = 222 ] && cmp -s $MI $W/m0"
+setrel 0.5.4
+ok "an installed loader release before 0.5.5: can-request 3, request 3, said, nothing written" "omark can-request other:android; a=\$?; omark request other:android 2>$W/err; [ \$a\$? = 33 ] && grep -q \"release 0.5.4 doesn't take it\" $W/err && cmp -s $MI $W/m0"
+setrel 0.10.0
+ok "release 0.10.0 is later than 0.5.5 (numbers, not text)" "omark can-request other:android"
+setrel 1.0.0; ok "release 1.0.0" "omark can-request other:android"
+rm -f $LD/release
+ok "no release file: 3, said, nothing written" "omark request other:android 2>$W/err; [ \$? = 3 ] && grep -q 'no loader release is installed' $W/err && cmp -s $MI $W/m0"
+setrel 0.5.5; printf 'other loader' > $LD/loader.efi
+ok "the region holds another loader than the package's: 3, said, nothing written" "omark request other:android 2>$W/err; [ \$? = 3 ] && grep -q 'not the installed release' $W/err && cmp -s $MI $W/m0"
+cp $W/l5000 $LD/loader.efi
+mstart
+ok "no loader in the region: can-request 3, request 3, nothing written" "omark can-request other:android; a=\$?; omark request other:android 2>/dev/null; [ \$a\$? = 33 ]"
+mstartl
+ok "request other:android: the loader reads request=other:android, both slots valid, every other key kept" "omark request other:android 2>$W/err && [ \"\$(slot)\" = 'a 3 1' ] && [ \"\$(rec request)\" = other:android ] && [ \"\$(rec unmarked)\" = 2 ] && [ \"\$(rec zz_unknown)\" = keep ] && grep -q 'request=other:android written' $W/err"
+cp $MI $W/m1
+ok "request other:android again: nothing written" "omark request other:android 2>/dev/null && cmp -s $MI $W/m1"
+ok "request clear takes it back" "omark request clear 2>/dev/null && [ -z \"\$(rec request)\" ]"
+mstartl request=trial
+ok "a kernel trial requested: request other:android refused (1), the trial kept" "! omark request other:android 2>$W/err && grep -q 'kernel trial is requested' $W/err && cmp -s $MI $W/m0"
+unset GLASSINE_LOADER_DIR
 mstartl request=trial
 ok "a kernel trial requested: request menu and clear refused (1), said, the trial kept" "! mark request menu 2>$W/err && grep -q 'kernel trial is requested' $W/err && ! mark request clear 2>/dev/null && cmp -s $MI $W/m0"
 mstartl

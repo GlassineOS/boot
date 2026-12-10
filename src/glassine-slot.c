@@ -242,7 +242,8 @@ static int next_slot(const uint64_t at[2])
 
 /* the host test's hooks, only in its build (test/slot compiles with
  * -DGLASSINE_SLOT_TEST): GLASSINE_SLOT_CMDLINE is read in place of
- * /proc/cmdline, GLASSINE_SLOT_TEST_CUT stops after a write step (cut) */
+ * /proc/cmdline, GLASSINE_SLOT_TEST_CUT stops after a write step (cut),
+ * GLASSINE_SLOT_ROOT is a prefix of the /dev and /sys paths the default disk is looked up in */
 static const char *test_env(const char *name)
 {
 #ifdef GLASSINE_SLOT_TEST
@@ -272,23 +273,57 @@ static int booted_slot(void)
     return -1;
 }
 
+/* a block node of the given device number: the first of the usual places that is one.
+ * Where the node lives depends on the device manager: udev and Android's ueventd put the
+ * disk in /dev/<disk> and /dev/block/<disk>, recovery's ueventd only in /dev/block/ (the
+ * name alone is no proof, so the node's own number is compared), and both have
+ * /dev/block/<major>:<minor>. */
+static char *disk_node(const char *root, const char *base, unsigned maj, unsigned min)
+{
+    static char out[PATH_MAX];
+    char cand[3][PATH_MAX];
+    snprintf(cand[0], sizeof(cand[0]), "%s/dev/%s", root, base);
+    snprintf(cand[1], sizeof(cand[1]), "%s/dev/block/%s", root, base);
+    snprintf(cand[2], sizeof(cand[2]), "%s/dev/block/%u:%u", root, maj, min);
+    for (unsigned i = 0; i < 3; i++) {
+        struct stat st;
+        if (stat(cand[i], &st) || !S_ISBLK(st.st_mode) || major(st.st_rdev) != maj || minor(st.st_rdev) != min)
+            continue;
+        snprintf(out, sizeof(out), "%s", cand[i]);
+        return out;
+    }
+    return NULL;
+}
+
 /* the whole disk that holds the partition named boot_a */
 static char *default_disk(void)
 {
     static const char *links[] = { "/dev/block/by-name/boot_a", "/dev/disk/by-partlabel/boot_a" };
-    static char out[PATH_MAX];
+    const char *root = test_env("GLASSINE_SLOT_ROOT");
+    if (!root)
+        root = "";
     for (unsigned i = 0; i < 2; i++) {
         struct stat st;
-        char sys[PATH_MAX], real[PATH_MAX];
-        if (stat(links[i], &st) || !S_ISBLK(st.st_mode))
+        char path[PATH_MAX], sys[PATH_MAX], real[PATH_MAX], devf[PATH_MAX];
+        snprintf(path, sizeof(path), "%s%s", root, links[i]);
+        if (stat(path, &st) || !S_ISBLK(st.st_mode))
             continue;
-        snprintf(sys, sizeof(sys), "/sys/dev/block/%u:%u/..", major(st.st_rdev), minor(st.st_rdev));
+        snprintf(sys, sizeof(sys), "%s/sys/dev/block/%u:%u/..", root, major(st.st_rdev), minor(st.st_rdev));
         if (!realpath(sys, real))
             continue;
-        const char *base = strrchr(real, '/');
-        if (snprintf(out, sizeof(out), "/dev/%s", base ? base + 1 : real) >= (int)sizeof(out))
+        /* the disk's own number, from its sysfs directory */
+        unsigned maj, min;
+        snprintf(devf, sizeof(devf), "%s/dev", real);
+        FILE *f = fopen(devf, "r");
+        int got = f ? fscanf(f, "%u:%u", &maj, &min) : 0;
+        if (f)
+            fclose(f);
+        if (got != 2)
             continue;
-        return out;
+        const char *base = strrchr(real, '/');
+        char *node = disk_node(root, base ? base + 1 : real, maj, min);
+        if (node)
+            return node;
     }
     return NULL;
 }

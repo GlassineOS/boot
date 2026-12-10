@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 # glassine-loader-mark: the running system's writes of the loader's start count
 # (`unmarked` in the loader record, docs/boot-partition.md "Keys", 010 FR-011,
-# FR-012, FR-023) and of its one-shot requests (`request`: menu, recovery).
+# FR-012, FR-023) and of its one-shot requests (`request`: menu, recovery,
+# other:<name>).
 #
 #   glassine-loader-mark has-record    exit 0 when this board's hand-off keeps a
 #                                      loader record, 3 when it keeps none
@@ -19,13 +20,23 @@
 #                                      below 0, when FR-012 allows it (run by the
 #                                      glassine-deploy-accept service as the
 #                                      system goes down)
-#   glassine-loader-mark request menu|recovery
+#   glassine-loader-mark request menu|recovery|other:NAME
 #                                      the one-shot request for the next start
 #                                      (docs/boot-partition.md "Keys"): menu, the
 #                                      start menu (only a loader under a parent,
 #                                      BOOT_FORM=raw, takes it; docs/handback.md
 #                                      "The start menu"); recovery, the recovery
-#                                      (both forms, 012 FR-021). Run by
+#                                      (both forms, 012 FR-021); other:NAME (android),
+#                                      the parent's other system once, no slot or
+#                                      GPT write (docs/handback.md "The other
+#                                      system"; only under a parent, BOOT_FORM=raw,
+#                                      where the board's LOADER_OTHER is NAME and
+#                                      the loader in the boot partition is one
+#                                      that takes it: the release the system's
+#                                      loader package ships, LOADER_DIR/release,
+#                                      is 0.5.5 or later AND is the loader the
+#                                      region holds, byte for byte; else exit 3,
+#                                      nothing written). Run by
 #                                      glassine-reboot-clean before its reboot
 #   glassine-loader-mark request clear a menu or recovery request taken back
 #   glassine-loader-mark display-sync  the board's loader keys (board.conf), in one
@@ -56,11 +67,13 @@
 #                                      out. Run by glassine-deploy (publish), which
 #                                      holds the state lock and says so with
 #                                      GLASSINE_LOADER_MARK_LOCKED=1
-#   glassine-loader-mark can-request menu|recovery
+#   glassine-loader-mark can-request menu|recovery|other:NAME
 #                                      exit 0 when this board's loader takes that
 #                                      request, 3 when it doesn't; reads only
-#                                      board.conf, writes nothing (the desktop's
-#                                      check before it offers the entry)
+#                                      board.conf (other:NAME also the loader
+#                                      package's release file and the loader the
+#                                      boot partition holds), writes nothing (the
+#                                      desktop's check before it offers the entry)
 #   glassine-loader-mark restart-check what the record says about the next cold
 #                                      start, for a soft restart (specs/013
 #                                      FR-001): nothing printed when it starts this
@@ -117,13 +130,17 @@
 # 3 (has-record) no loader record, (request, can-request) this board's loader
 # takes no such request, 6 busy (the state lock stayed held).
 # Test hooks: GLASSINE_DEPLOY_CONF, GLASSINE_BI_BOARD, GLASSINE_BI_CMDLINE,
-# GLASSINE_BI_LIB, GLASSINE_BI_SYSTEM, GLASSINE_BI_RUN_DIR, GLASSINE_BI_TMP, and
+# GLASSINE_BI_LIB, GLASSINE_BI_SYSTEM, GLASSINE_BI_RUN_DIR, GLASSINE_BI_TMP,
+# GLASSINE_LOADER_DIR (the loader package's directory), and
 # the library's (GLASSINE_BI_BOOTPART_DIR, GLASSINE_BI_BOOTPART_DEV, ...).
 set -u
 CONF=${GLASSINE_DEPLOY_CONF:-/etc/glassine/deploy.conf}
 BOARD=${GLASSINE_BI_BOARD:-/etc/glassine-bootimg/board.conf}
 GBLIB=${GLASSINE_BI_LIB:-/usr/lib/glassine-boot}
 RUN_DIR=/run/glassine SYSTEM_MNT=/run/glassine/system ACCEPT_BUSY_S=600
+LOADER_DIR=${GLASSINE_LOADER_DIR:-/usr/share/glassine/loader}
+# the first loader release that takes request=other:NAME (GlassineOS/loader 0.5.5)
+OTHER_MIN='0 5 5'
 # shellcheck source=/dev/null
 [ -r "$CONF" ] && . "$CONF"
 HANDOFF='' BOOT_FORM='' BOOT_PART=glassine-boot LOADER_DISPLAY='' LOADER_TOUCH='' LOADER_PARENT_CMDLINE='' LOADER_PARENT_SETS='' LOADER_OTHER=''
@@ -141,17 +158,45 @@ say() {
 }
 
 cmd=${1:-} what=${2:-}
-USAGE="usage: glassine-loader-mark has-record|healthy|shutdown|display-retry|display-sync|deploys|restart-check|request menu|recovery|clear|can-request menu|recovery"
+USAGE="usage: glassine-loader-mark has-record|healthy|shutdown|display-retry|display-sync|deploys|restart-check|request menu|recovery|other:NAME|clear|can-request menu|recovery|other:NAME"
+# other:NAME: a name of the record's `other` (lower-case letters, digits, -; 1 to 31 bytes)
+is_other() {
+    case $1 in other:*) ;; *) return 1 ;; esac
+    _n=${1#other:}
+    case $_n in ''|*[!a-z0-9-]*) return 1 ;; esac
+    [ ${#_n} -le 31 ]
+}
 case $cmd in
 has-record|healthy|shutdown|display-retry|display-sync|deploys|restart-check) [ $# = 1 ] || { echo "$USAGE" >&2; exit 2; } ;;
-request) [ $# = 2 ] && case $what in menu|recovery|clear) ;; *) false ;; esac || { echo "$USAGE" >&2; exit 2; } ;;
-can-request) [ $# = 2 ] && case $what in menu|recovery) ;; *) false ;; esac || { echo "$USAGE" >&2; exit 2; } ;;
+request) [ $# = 2 ] && { case $what in menu|recovery|clear) ;; *) is_other "$what" ;; esac; } || { echo "$USAGE" >&2; exit 2; } ;;
+can-request) [ $# = 2 ] && { case $what in menu|recovery) ;; *) is_other "$what" ;; esac; } || { echo "$USAGE" >&2; exit 2; } ;;
 *) echo "$USAGE" >&2; exit 2 ;;
 esac
 # shellcheck source=../lib/glassine-bootpart.sh
 . "$GBLIB/glassine-bootpart.sh"
 # shellcheck disable=SC2034  # read by the library
 GP_TMP=${GLASSINE_BI_TMP:-/run}
+# other_loader_ok: the loader that is in the boot partition takes request=other:NAME.
+# The loader package's release file (LOADER_DIR/release, loader=vX.Y.Z) names a release
+# from OTHER_MIN on, and the region loader holds exactly the package's loader.efi (the
+# loader update may not have written it yet, or failed). Sets GP_WHY when not.
+other_loader_ok() {
+    _v=$(sed -n 's/^loader=v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p' "$LOADER_DIR/release" 2>/dev/null | head -n 1)
+    if [ -z "$_v" ]; then GP_WHY="no loader release is installed ($LOADER_DIR/release)"; return 1; fi
+    _old=$(echo "$_v" | awk -F. -v m="$OTHER_MIN" 'BEGIN { split(m, a, " ") } { for (i = 1; i <= 3; i++) { if ($i + 0 < a[i] + 0) { print 1; exit } if ($i + 0 > a[i] + 0) { print 0; exit } } print 0 }')
+    if [ "$_old" != 0 ]; then GP_WHY="the installed loader release $_v doesn't take it (0.5.5 or later does)"; return 1; fi
+    [ -r "$LOADER_DIR/loader.efi" ] || { GP_WHY="no loader.efi in $LOADER_DIR"; return 1; }
+    gp_open raw "$CMDLINE" "$BOOT_PART" "$MNT" ro || return 1
+    _rc=1
+    _lf=$GP_TMP/glassine-loader-mark.ldr.$$
+    if ! gr_item loader "$_lf"; then GP_WHY="the boot partition holds no loader ($GR_WHY)"
+    elif ! cmp -s "$_lf" "$LOADER_DIR/loader.efi"; then GP_WHY="the loader in the boot partition is not the installed release $_v (the loader update has not written it)"
+    else _rc=0
+    fi
+    rm -f "$_lf"
+    _w=${GP_WHY:-}; gp_close >/dev/null 2>&1; GP_WHY=$_w
+    return $_rc
+}
 kind=$(gp_kind "$HANDOFF" "$BOOT_FORM"); kr=$?
 [ $kr != 2 ] || { say "board.conf: the boot partition's form is wrong: nothing written"; exit 1; }
 case $cmd in request|can-request)
@@ -163,6 +208,20 @@ case $cmd in request|can-request)
     if [ "$what" = menu ] && [ "$kind" != raw ]; then
         [ "$cmd" = can-request ] || say "this board's loader shows no start menu on request (only a loader under a parent, BOOT_FORM=raw, does): nothing written"
         exit 3
+    fi
+    # the parent's other system, once: only under a parent, only a system the board names,
+    # only a loader that takes the request (an older one would leave it in the record and
+    # the next start would boot the other system, or never clear it)
+    if is_other "$what"; then
+        n=${what#other:}
+        if [ "$kind" != raw ] || [ "$LOADER_OTHER" != "$n" ]; then
+            [ "$cmd" = can-request ] || say "this board's loader doesn't start '$n' once (only a loader under a parent, BOOT_FORM=raw, whose board.conf LOADER_OTHER is '$n', does): nothing written"
+            exit 3
+        fi
+        if ! other_loader_ok; then
+            [ "$cmd" = can-request ] || say "$GP_WHY: no $what request written"
+            exit 3
+        fi
     fi
     [ "$cmd" = request ] || exit 0
     ;;

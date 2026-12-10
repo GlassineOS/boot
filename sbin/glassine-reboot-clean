@@ -1,5 +1,5 @@
 #!/bin/sh
-# glassine-reboot-clean [menu|recovery|bootloader|<reason>] — an orderly reboot WITH a
+# glassine-reboot-clean [menu|recovery|other:NAME|bootloader|<reason>] — an orderly reboot WITH a
 # reason. busybox `reboot` has init run OpenRC's shutdown (services stopped, the
 # file systems read-only) but can't pass a reason; glassine-reboot passes one but
 # skips the shutdown, which leaves the root fs dirty. The test boot looks at the
@@ -11,7 +11,7 @@
 # script has to outlive the shutdown (its last steps kill what is left and
 # unmount from under it). No reason: a plain reboot.
 #
-# Two reasons are requests in the loader record (GlassineOS/boot
+# Three targets are requests in the loader record (GlassineOS/boot
 # docs/boot-partition.md "Keys", written by glassine-loader-mark before the
 # reboot; the reboot after it is a plain one, the loader acts on the request):
 #   menu      the loader's start menu at the next start (docs/handback.md "The
@@ -19,6 +19,13 @@
 #             can-request menu); else exit 3 and no reboot. A request that isn't
 #             written: exit 1, no reboot. A reboot that can't be started after
 #             the write takes the request back
+#   other:NAME the parent's other system (other:android) once, with no slot or GPT
+#             write: request=other:NAME in the record (the loader answers boot=other:NAME
+#             at the next start, and the start after that is the ordinary one). Only
+#             where the loader takes it (glassine-loader-mark can-request other:NAME:
+#             the board names it, the installed loader release knows the request);
+#             else exit 3 and no reboot, nothing written. The shutdown record names
+#             `other`. With -f the same as menu: a request, then the forced init reboot
 #   recovery  where the loader takes it (012 FR-021): request=recovery in the
 #             record. Where it doesn't (no loader record), or the write fails:
 #             the bootloader's own recovery request, the reason as above
@@ -30,8 +37,8 @@
 # reboot is refused. No reason: next=restart, only when no record is there yet. A
 # record that can't be written never stops the reboot.
 # Exit 1: glassine-reboot-reason isn't in the shutdown runlevel (the reboot would
-# lose the reason), or a menu request not written; 2 a bad reason; 3 this board's
-# loader takes no menu request.
+# lose the reason), or a menu or other request not written; 2 a bad reason; 3 this
+# board's loader takes no menu or other:NAME request.
 REASON_FILE=${GLASSINE_REBOOT_REASON_FILE:-/run/glassine-reboot.reason}
 RUNLEVELS=${GLASSINE_RUNLEVELS:-/etc/runlevels}
 INIT_REBOOT=${GLASSINE_INIT_REBOOT:-reboot}
@@ -51,7 +58,10 @@ if [ -z "$1" ]; then
 	$INIT_REBOOT && exit 0
 	_r=$?; unrecord; say "the reboot did not start (exit $_r)"; exit 1
 fi
-case "$1" in *[!a-z0-9-]*) say "bad reason '$1'"; exit 2 ;; esac
+case "$1" in
+other:*) ;;     # a target: checked where the requests are
+*[!a-z0-9-]*) say "bad reason '$1'"; exit 2 ;;
+esac
 
 # the request is in the record: a plain reboot; one that doesn't start takes it back
 request_reboot() {
@@ -65,6 +75,16 @@ request_reboot() {
 }
 
 case "$1" in
+other:*)
+	_n=${1#other:}
+	case $_n in ''|*[!a-z0-9-]*) say "bad target '$1'"; exit 2 ;; esac
+	[ ${#_n} -le 31 ] || { say "bad target '$1'"; exit 2; }
+	[ -x "$MARK" ] || { say "glassine-loader-mark is not installed: no $1 request, no reboot"; exit 3; }
+	"$MARK" can-request "$1" 2>/dev/null || { say "this board's loader takes no $1 request (the board, or the installed loader, doesn't know it): no reboot"; exit 3; }
+	"$MARK" request "$1"; _r=$?
+	[ $_r = 0 ] || { say "the $1 request was not written: no reboot"; [ $_r = 3 ] && exit 3; exit 1; }
+	request_reboot other
+	;;
 menu)
 	[ -x "$MARK" ] || { say "glassine-loader-mark is not installed: no start menu request, no reboot"; exit 3; }
 	"$MARK" request menu; _r=$?

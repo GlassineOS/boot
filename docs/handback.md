@@ -245,6 +245,15 @@ parent's ordinary one again (the GlassineOS slot, the loader), with nothing to u
   shown as "Android".
 - **The pick's write** is not counted (`unmarked` as read, `drew` cleared), as the
   recovery's: the other system never marks a GlassineOS start healthy.
+- **The running system's request** (`request=other:<name>`, written by `reboot other:<name>`;
+  [boot-partition.md](boot-partition.md)): the same start, once, without the menu. With
+  the two conditions met the loader clears the request in its first write and answers
+  `boot=other:<name>`, `why=request`, not counted; with the menu opened by another reason
+  (`unmarked`) the ordinary pick takes it the same way. A request naming another system,
+  or one the parent didn't announce, is cleared and the start goes by the count; the
+  person's recovery pick clears it too. It is the way a running system restarts into the
+  other system once: **never** by `glassine-slot set-active`, which makes the other
+  system the parent's default and the loader never runs again.
 - **The parent's duties:** it boots that system without changing which system it boots
   by default. It writes no state for the pick: no slot switch, no retry count, no
   active flag, nothing a later start reads. When the other system can't be started
