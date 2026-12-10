@@ -354,6 +354,22 @@ this way takes the loader, the start menu and the recovery hand-over out of ever
 start; a restart into the other system once is `reboot other:android`
 (`glassine-reboot-clean`, a loader request; [handback.md](handback.md#the-other-system)).
 
+**Floor and baseline, and the re-pin (the Note Air under ABL v3.6).** The ABL starts the
+GlassineOS loader on **every** normal start, whichever slot the GPT names active, and
+never writes the GPT on that path. The loader's answer decides: GlassineOS (the
+**baseline** answer, or a kernel set) is slot B, held in RAM for that start when the GPT
+names A; Android once is slot A; no valid answer (no loader, a broken loader region) is the
+GPT's active slot as without the loader, the **floor**. So a stray `glassine-slot
+set-active a` still boots GlassineOS, but the GPT keeps naming A: that is what the floor
+boots if the loader is ever missing. To keep the floor pointing at GlassineOS, an accepted
+start on slot B re-pins it: `glassine-deploy-accept` runs `glassine-slot set-active b
+--successful` when `booted=b` and `next` is not `b` (`SLOT_TOOL` and `SLOT_PIN=b` in
+deploy.conf, [deployments.md](deployments.md#accepting-a-candidate)); nothing is written when the GPT
+names B already, and never on a start that is not healthy and accepted. The ABL passes the
+GPT's active slot to the loader as the informative load-option word
+`glassine.active_slot=a|b|-` ([handback.md](handback.md#starting-the-loader-the-parents-side)); loaders ignore
+words they don't know.
+
 With no `--disk` the tool finds the disk of
 `boot_a` through `/dev/block/by-name/boot_a` (or `/dev/disk/by-partlabel/boot_a`), takes
 that partition's parent from sysfs and opens the disk node in `/dev/<disk>`, then in

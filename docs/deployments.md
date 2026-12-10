@@ -642,6 +642,16 @@ fallback), because the slot itself works. Without it the bootloader counts a try
 boot after a kernel update and in the end boots the other system. A bare boot does not
 mark it. A failing `glassine-slot` is logged and does not stop the accept.
 
+**The re-pin** (`SLOT_PIN` = the slot GlassineOS lives in, with `SLOT_TOOL`; empty = off):
+after an **accepted** start (healthy; for a candidate, after `glassine-deploy accept`
+succeeded), when `glassine-slot status --porcelain` says `booted=<SLOT_PIN>` and `next` is
+the other slot, the accept runs `glassine-slot set-active <SLOT_PIN> --successful` and logs
+`boot slot <s> pinned again`. When `next` already is `SLOT_PIN` nothing is written (no GPT
+write on every boot). Never on an unhealthy or unaccepted start, a kernel trial boot or a
+bare boot, so a broken system is never pinned. A failing `set-active` is logged and does not
+stop the accept. The Note Air sets `SLOT_TOOL=/usr/sbin/glassine-slot` and `SLOT_PIN=b`
+([boot.md § Slots](boot.md#slots)).
+
 **The healthy mark** (`HANDOFF=uefi`, or `BOOT_FORM=raw`): the same healthy boot also writes `unmarked=0`
 into the loader record on the boot partition
 ([boot-partition.md](boot-partition.md#keys)), whichever deployment booted and also when
@@ -676,7 +686,7 @@ mounted or the prefix is not under `media/`).
 
 See [`conf/deploy.conf.example`](../conf/deploy.conf.example): `SYSTEM_DEV`,
 `SYSTEM_MNT`, `USERDATA_DEV`, `USERDATA_MNT`, `USERDATA_PREFIX`, `RUN_DIR`,
-`USERDATA_RESERVE_KIB` (default 0: the KiB the first start leaves free at the end of userdata), `KEEP_UPDATES` (default 1: how many earlier deployments the clean-up keeps; the device package derives it from the description's `keep_updates`, never set by hand), `SWITCH_MIN_CAPACITY`, `SOFT_RESTART` (default `yes`; `no`: every restart is cold), `RESTART_LIMIT_S` (default 20: each step of a soft start gives up after this many seconds and the restart turns cold), `RESTART_INIT_S` (default 60: how long `restart` waits for PID 1 to start the soft restart before it restarts cold), `ACCEPT_AFTER`, `ACCEPT_HEALTH_DIR`, `ACCEPT_BUSY_S` (default 600: how long the accept retries while the state is busy), `SLOT_TOOL` (default empty: no boot slot marking), `HIBERNATE_SIZE_MB`, `HIBERNATE_RESERVE_MB` (default 512; also part of the clean-up's room on userdata). A recovery passes its own file with `GLASSINE_DEPLOY_CONF`.
+`USERDATA_RESERVE_KIB` (default 0: the KiB the first start leaves free at the end of userdata), `KEEP_UPDATES` (default 1: how many earlier deployments the clean-up keeps; the device package derives it from the description's `keep_updates`, never set by hand), `SWITCH_MIN_CAPACITY`, `SOFT_RESTART` (default `yes`; `no`: every restart is cold), `RESTART_LIMIT_S` (default 20: each step of a soft start gives up after this many seconds and the restart turns cold), `RESTART_INIT_S` (default 60: how long `restart` waits for PID 1 to start the soft restart before it restarts cold), `ACCEPT_AFTER`, `ACCEPT_HEALTH_DIR`, `ACCEPT_BUSY_S` (default 600: how long the accept retries while the state is busy), `SLOT_TOOL` (default empty: no boot slot marking), `SLOT_PIN` (default empty: no re-pin), `HIBERNATE_SIZE_MB`, `HIBERNATE_RESERVE_MB` (default 512; also part of the clean-up's room on userdata). A recovery passes its own file with `GLASSINE_DEPLOY_CONF`.
 
 ### Which partitions
 

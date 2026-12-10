@@ -95,7 +95,7 @@ ok "accept: busy past ACCEPT_BUSY_S: not accepted, logged" "! acc && grep -q 'ac
 rm $AW/busy
 sed -i '/^ACCEPT_BUSY_S=/d' $AW/conf
 # the boot slot (SLOT_TOOL): a stub glassine-slot with a status file
-printf '#!/bin/sh\ncase $1 in\nstatus) cat %s/slot ;;\nmark-successful) echo mark >> %s/calls; exit $(cat %s/slotrc 2>/dev/null || echo 0) ;;\nesac\n' $AW $AW $AW > $AW/slottool; chmod +x $AW/slottool
+printf '#!/bin/sh\ncase $1 in\nstatus) cat %s/slot ;;\nmark-successful) echo mark >> %s/calls; exit $(cat %s/slotrc 2>/dev/null || echo 0) ;;\nset-active) echo "pin $2 $3" >> %s/calls; exit $(cat %s/pinrc 2>/dev/null || echo 0) ;;\nesac\n' $AW $AW $AW $AW $AW > $AW/slottool; chmod +x $AW/slottool
 printf 'booted=b\nnext=b\nslot=a\tpriority=2\tactive=0\ttries=0\tsuccessful=1\tunbootable=0\nslot=b\tpriority=3\tactive=1\ttries=6\tsuccessful=0\tunbootable=0\n' > $AW/slot
 ok "slot: no SLOT_TOOL: the slot is left alone" "acc && ! grep -qx mark $AW/calls"
 printf 'SLOT_TOOL=%s\n' $AW/slottool >> $AW/conf
@@ -112,7 +112,37 @@ sed -i 's/tries=6\tsuccessful=0/tries=7\tsuccessful=1/' $AW/slot
 ok "slot: already successful and no candidate: nothing at all" "acc && [ ! -s $AW/calls ] && [ ! -s $AW/out ]"
 echo bare:b1 > $AW/run/booted; sed -i 's/tries=7\tsuccessful=1/tries=6\tsuccessful=0/' $AW/slot
 ok "slot: a bare boot: the slot is not marked" "acc && [ ! -s $AW/calls ]"
-echo c1 > $AW/run/booted; sed -i '/^SLOT_TOOL=/d' $AW/conf
+echo c1 > $AW/run/booted
+# the re-pin (SLOT_PIN): GlassineOS's slot b accepted while the GPT's next slot is a
+printf 'booted=b\nnext=a\nslot=a\tpriority=3\tactive=1\ttries=7\tsuccessful=1\tunbootable=0\nslot=b\tpriority=2\tactive=0\ttries=7\tsuccessful=1\tunbootable=0\n' > $AW/slot
+printf 'type=status\tcandidate=\ttries=0\n' > $AW/status
+ok "pin: SLOT_PIN empty: the GPT is left alone" "acc && [ ! -s $AW/calls ]"
+printf 'SLOT_PIN=b\n' >> $AW/conf
+ok "pin: booted b, next a, healthy: set-active b --successful once, logged" "acc && [ \"\$(cat $AW/calls)\" = 'pin b --successful' ] && grep -q 'boot slot b pinned again' $AW/out"
+printf '#!/bin/sh\necho epdd not running\nexit 1\n' > $AW/health/20-bad; chmod +x $AW/health/20-bad
+ok "pin: unhealthy: no write" "! acc && [ ! -s $AW/calls ]"
+rm $AW/health/20-bad
+sed -i 's/^next=a/next=b/' $AW/slot
+ok "pin: next is b already: no write" "acc && [ ! -s $AW/calls ]"
+sed -i 's/^next=b/next=a/; s/^booted=b/booted=a/' $AW/slot
+ok "pin: booted a (not the pinned slot): no write" "acc && [ ! -s $AW/calls ]"
+sed -i 's/^booted=a/booted=b/' $AW/slot
+echo 3 > $AW/pinrc
+ok "pin: set-active fails: logged, the boot is still fine" "acc && grep -q 'pinning boot slot b failed (exit 3)' $AW/out"
+rm $AW/pinrc
+echo bare:b1 > $AW/run/booted
+ok "pin: a bare boot: no write" "acc && [ ! -s $AW/calls ]"
+echo c1 > $AW/run/booted
+echo trial > $AW/run/kernel-boot
+ok "pin: a kernel trial boot: no write" "acc && [ ! -s $AW/calls ]"
+rm $AW/run/kernel-boot
+printf 'type=status\tcandidate=c1\ttries=1\n' > $AW/status
+printf 'ACCEPT_BUSY_S=0\n' >> $AW/conf; : > $AW/busy
+ok "pin: a candidate whose accept fails: no write" "! acc && ! grep -q pin $AW/calls"
+rm $AW/busy; sed -i '/^ACCEPT_BUSY_S=/d' $AW/conf
+ok "pin: a candidate accepted: pinned after the accept" "acc && [ \"\$(tr '\\n' ' ' < $AW/calls)\" = 'accept c1 pin b --successful ' ]"
+sed -i '/^SLOT_PIN=/d' $AW/conf
+sed -i '/^SLOT_TOOL=/d' $AW/conf
 
 # --- the library -------------------------------------------------------------
 printf 'a=1\nb=2\n' > $W/kv

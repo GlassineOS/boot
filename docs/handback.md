@@ -9,8 +9,8 @@ its answer. What both sides do and why is [specs/012](../specs/012-device-boot-p
 this page gives the bytes. Changes go through this repository first.
 
 The first parent is the Boox Note Air's ABL
-([GlassineOS/abl](https://github.com/GlassineOS/abl)), which starts the loader on the
-GlassineOS slot only. Nothing on this page depends on that device.
+([GlassineOS/abl](https://github.com/GlassineOS/abl)), which (from v3.6) starts the loader on
+every normal start, whichever slot the GPT names active (the GPT's slot is the floor, below). Nothing on this page depends on that device.
 
 In short: the parent reads the loader from the boot partition, starts it from memory with
 one load option, and gets an answer back through UEFI exit data. The loader keeps its
@@ -263,8 +263,8 @@ parent's ordinary one again (the GlassineOS slot, the loader), with nothing to u
   `glassine/android-once`; **not flashed**) announces `other:android` and boots `boot_a`
   with `androidboot.slot_suffix=_a` and slot A's verity backing, held in RAM for that
   start: it calls none of its slot-attribute writers, so the GPT keeps slot B active.
-  The ABL on the device today (`v3.3-handback`) announces nothing and boots its baseline
-  (slot B) for this answer; a loader under it shows no entry. Stock Android 10 on this
+  An ABL that announces nothing (`v3.3-handback`) boots its baseline (slot B) for this
+  answer; a loader under it shows no entry. Stock Android 10 on this
   machine has no boot-control service that would mark or switch a slot (found during the
   A/B migration, not re-checked on the device).
 
@@ -389,6 +389,7 @@ ignores words it doesn't know. Defined now:
 | `glassine.handback=1` | hand-back mode, the record on the partition of `DeviceHandle` |
 | `glassine.log=serial` | the loader also writes its log through the firmware's serial I/O protocol. A parent whose serial line nobody reads leaves it out, and the loader then calls no serial protocol |
 | `glassine.pick=recovery` | *proposed, not built:* the person asked for the recovery at power-on (on the Note Air, a cover gesture). The loader treats it as the recovery picked in the list (boot-partition.md, 010 FR-032) |
+| `glassine.active_slot=a\|b\|-` | the slot the parent's GPT names active (`-`: none). Informative: the answer never depends on it, and a loader ignores a word it doesn't know. Under the Note Air's ABL v3.6 (the loader runs on every start) the GlassineOS answers (`baseline`, `set:`) mean slot B whatever this says; with no valid answer the parent boots this slot: the **floor**, which the system re-pins to B after an accepted start ([boot.md § Slots](boot.md#slots)) |
 | `glassine.answers=<form>,…` | the `boot=` forms the parent acts on besides `baseline`, comma-separated, each once: `recovery`, `set`, `other:<name>`. The loader offers only what the parent can do where the list matters (today: the other system's entry). Absent: `baseline` and `recovery` (a parent from before this word; the first ABL, `v3.3-handback`, passes only `glassine.handback=1`). The record's `parent_cmdline` and `parent_sets` are the board's statement of the same kind for a parent that says nothing; where both exist, an entry needs both to allow it |
 
 The parent passes no other state. It never writes the boot partition.

@@ -19,6 +19,13 @@
 # deployment (candidate, current or a fallback), since the slot itself works.
 # Without that the bootloader counts a try per boot after a kernel update and
 # ends up in the other system. A bare boot (userdata broken) does not mark it.
+# The re-pin (SLOT_PIN = the slot GlassineOS lives in, empty = off; needs SLOT_TOOL):
+# a start that is accepted (healthy, and for a candidate accepted) on that slot while
+# the bootloader's next slot is the other one (a stray glassine-slot set-active a: the
+# loader still ran and the bootloader held the slot in RAM, but the GPT names the other
+# one) runs glassine-slot set-active SLOT_PIN --successful, so the GPT names this system
+# again. Nothing when the GPT already names it (no write on every boot), on an
+# unhealthy or unaccepted start, a kernel trial boot or a bare boot.
 #
 # The healthy mark (a board whose loader keeps a loader record, HANDOFF=uefi or
 # BOOT_FORM=raw;
@@ -65,7 +72,7 @@ UPTIME=${GLASSINE_ACCEPT_UPTIME:-/proc/uptime}
 MARK_TOOL=${GLASSINE_LOADER_MARK:-/usr/sbin/glassine-loader-mark}
 BOOTIMG=${GLASSINE_BOOTIMG:-/usr/sbin/glassine-bootimg}
 LOADER_UPDATE=${GLASSINE_LOADER_UPDATE:-/usr/sbin/glassine-loader-update}
-RUN_DIR=/run/glassine ACCEPT_AFTER=120 ACCEPT_HEALTH_DIR=/etc/glassine-bootimg/health.d SLOT_TOOL=
+RUN_DIR=/run/glassine ACCEPT_AFTER=120 ACCEPT_HEALTH_DIR=/etc/glassine-bootimg/health.d SLOT_TOOL='' SLOT_PIN=''
 # shellcheck source=/dev/null
 [ -r "$CONF" ] && . "$CONF"
 
@@ -94,6 +101,20 @@ slot_todo() {
     st=$("$SLOT_TOOL" status --porcelain 2>/dev/null) || return 1
     b=$(echo "$st" | sed -n 's/^booted=//p')
     [ -n "$b" ] && echo "$st" | grep "^slot=$b	" | grep -q "	successful=0"
+}
+
+# the re-pin, only called once this start is accepted (see the header)
+slot_pin() {
+    [ -n "$SLOT_TOOL" ] && [ -n "$SLOT_PIN" ] || return 0
+    pst=$("$SLOT_TOOL" status --porcelain 2>/dev/null) || return 0
+    pb=$(echo "$pst" | sed -n 's/^booted=//p')
+    pn=$(echo "$pst" | sed -n 's/^next=//p')
+    [ "$pb" = "$SLOT_PIN" ] && [ -n "$pn" ] && [ "$pn" != "$SLOT_PIN" ] || return 0
+    if "$SLOT_TOOL" set-active "$SLOT_PIN" --successful >/dev/null; then
+        say "boot slot $SLOT_PIN pinned again (the bootloader's next slot was $pn)"
+    else
+        say "pinning boot slot $SLOT_PIN failed (exit $?)"
+    fi
 }
 
 booted=$(cat "$RUN_DIR/booted" 2>/dev/null)
@@ -147,7 +168,7 @@ if [ -n "$bad" ]; then
     exit 1
 fi
 echo "at=$(cut -d' ' -f1 "$UPTIME")" > "$RUN_DIR/healthy" 2>/dev/null || say "the healthy record not written"
-[ $cand = 1 ] || [ $slot = 1 ] || [ $mark = 1 ] || exit 0
+[ $cand = 1 ] || [ $slot = 1 ] || [ $mark = 1 ] || { slot_pin; exit 0; }
 if [ $slot = 1 ]; then
     if "$SLOT_TOOL" mark-successful >/dev/null; then
         say "boot slot marked successful"
@@ -172,7 +193,7 @@ if [ $mark = 1 ]; then
         done
     fi
 fi
-[ $cand = 1 ] || { publish; loader_update; exit 0; }
+[ $cand = 1 ] || { publish; loader_update; slot_pin; exit 0; }
 # busy (exit 6: another writer, or a hibernate holding the state lock across
 # the sleep): try again for up to ACCEPT_BUSY_S seconds
 n=0
@@ -184,4 +205,5 @@ while :; do
 done
 say "$booted accepted after ${ACCEPT_AFTER}s healthy"
 loader_update
+slot_pin
 exit 0
