@@ -38,6 +38,8 @@ hook --user-shutdown; psu bat:Battery=30 ac:Mains=0
 ok "hook: battery at the threshold: switches" "hook && grep -qx switch $HW/calls"
 hook --user-shutdown; psu
 ok "hook: no battery (a board without one): switches" "hook && grep -qx switch $HW/calls && grep -q 'no battery' $HW/out"
+hook --user-shutdown; psu bat:Battery=79 zpen:Battery=0; echo Device > $HW/ps/zpen/scope
+ok "hook: battery 79 %, a pen's battery at 0 % (scope Device): switches" "hook && grep -qx switch $HW/calls && grep -q 'battery 79 %' $HW/out"
 hook --user-shutdown; psu bat:Battery=x
 ok "hook: unreadable capacity: stays staged" "hook && [ ! -s $HW/calls ]"
 psu bat:Battery=90; echo 5 > $HW/rc

@@ -2366,6 +2366,8 @@ upd_wait_reason() {
     _bat='' _online=0
     for _d in "$_ps"/*; do
         [ -d "$_d" ] || continue
+        # a peripheral's battery (a pen, a keyboard: scope Device) is not the machine's
+        [ "$(cat "$_d/scope" 2>/dev/null)" = Device ] && continue
         case $(cat "$_d/type" 2>/dev/null) in
         Battery) [ -n "$_bat" ] || _bat=$_d ;;
         *) [ "$(cat "$_d/online" 2>/dev/null)" = 1 ] && _online=1 ;;
