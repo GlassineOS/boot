@@ -1,7 +1,7 @@
 # Feature Specification: System updates on the device
 
 **Feature branch:** `spec-base-updates`
-**Created:** 2026-12-11 · **Status:** spec, for review; nothing built
+**Created:** 2026-12-11 · **Status:** spec, approved 2026-12-11 (key on GitHub, default automatic, any restart applies); nothing built
 **Builds on:** [001-deployments](../001-deployments/spec.md),
 [004-kernel-records](../004-kernel-records/spec.md),
 [013-soft-restart](../013-soft-restart/spec.md) · **Interfaces:**
@@ -168,9 +168,10 @@ stages the base only once that kernel has been accepted.
   after a start. A setting chooses: **automatic** (download and stage; apply at the next
   restart), **notify** (check, and say an update is there; download on request), or
   **off**. Default: automatic.
-- **FR-021** The person never gets a restart they didn't choose: a staged update waits
-  for a restart, which the notification and Settings offer ("Restart to update"; soft
-  where 013 allows).
+- **FR-021** The device never restarts by itself. Any restart starts a staged update,
+  whoever asks for it (the power menu, a soft restart, a cold start); "Restart to
+  update" in the notification and in Settings only offers one (soft where 013 allows).
+  A person who doesn't want the update drops the staged one in Settings first.
 - **FR-022** Settings shows the current base and its date, the result of the last check,
   the update path and its size, a button to check now, and the staged update with
   "Restart to update" and a way to drop it.
