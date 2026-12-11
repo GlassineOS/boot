@@ -189,6 +189,8 @@ GC_BASE_KEEP=''
 # stream of a normal update, × 1.25 for the file system's slack), KiB (the test
 # hook GLASSINE_DEPLOY_UPDATE_ROOM_K sets another)
 UPDATE_ROOM_K=${GLASSINE_DEPLOY_UPDATE_ROOM_K:-81920}
+# seconds between the signature retries (a hook for the tests)
+UPDATE_SIG_RETRY_SLEEP=${GLASSINE_DEPLOY_UPDATE_SIG_SLEEP:-10}
 REPLAY_MNT='' REPLAY_BINDS='' REPLAY_RESOLV='' REPLAY_TMP='' NEW_ETC=''
 
 die() { echo "glassine-deploy: $*" >&2; exit 1; }
@@ -2431,14 +2433,22 @@ cmd_update() {
     mkdir -p "$RUN_DIR" || die "cannot create $RUN_DIR"
     U_TMP=$(mktemp -d "$RUN_DIR/update.XXXXXX") || die "cannot create a temporary directory in $RUN_DIR"
 
-    # the channel, its signature first, before anything is parsed
-    { upd_fetch "$_url" "$U_TMP/channel.json" && upd_fetch "$_url.minisig" "$U_TMP/channel.json.minisig"; } ||
-        ufail 1 network "cannot download the channel from $_url"
-    _v=0
-    for _k in "$@"; do
-        minisign -Vq -p "$_k" -m "$U_TMP/channel.json" -x "$U_TMP/channel.json.minisig" >/dev/null 2>&1 && { _v=1; break; }
+    # the channel, its signature first, before anything is parsed. The publisher replaces the
+    # channel and its signature one after the other, so for a moment a new channel can sit beside
+    # the old signature: a failed check refetches both and tries again (2 more times, 10 s apart)
+    _try=0
+    while :; do
+        { upd_fetch "$_url" "$U_TMP/channel.json" && upd_fetch "$_url.minisig" "$U_TMP/channel.json.minisig"; } ||
+            ufail 1 network "cannot download the channel from $_url"
+        _v=0
+        for _k in "$@"; do
+            minisign -Vq -p "$_k" -m "$U_TMP/channel.json" -x "$U_TMP/channel.json.minisig" >/dev/null 2>&1 && { _v=1; break; }
+        done
+        [ "$_v" = 1 ] && break
+        _try=$((_try + 1))
+        [ "$_try" -le 2 ] || ufail 10 signature "the channel's signature does not verify with any channel key; refused"
+        sleep "$UPDATE_SIG_RETRY_SLEEP"
     done
-    [ "$_v" = 1 ] || ufail 10 signature "the channel's signature does not verify with any channel key; refused"
     jq -e '.format == 1 and (.serial | type == "number") and (.bases | type == "array") and (.bases | length > 0)' "$U_TMP/channel.json" >/dev/null 2>&1 ||
         ufail 10 malformed "the channel is not format 1; refused"
     { [ "$(jq -r '.target' "$U_TMP/channel.json")" = "$U_TARGET" ] && [ "$(jq -r '.channel' "$U_TMP/channel.json")" = "$U_CHAN" ]; } ||

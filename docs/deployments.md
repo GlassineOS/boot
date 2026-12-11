@@ -643,7 +643,10 @@ which mounts nothing read-write before the hibernation step), makes the system:
    releases, channel `stable`); `<target>` is the first line of `/usr/share/glassine/target` of the
    running base. `channel.json.minisig` beside it is verified with `minisign` against **every**
    `/usr/share/glassine/keys/channel/*.pub` of the running base (one is enough), over the raw bytes,
-   before anything is parsed. Then: `format` 1, `target` and `channel` equal to the device's, `serial`
+   before anything is parsed. The publisher replaces the channel and its signature one after the other,
+   so a fresh `channel.json` can briefly sit beside the old signature: a failed check refetches both
+   files and tries again, up to 2 more times, ~10 s apart, before it refuses (exit 10, reason
+   `signature`; `GLASSINE_DEPLOY_UPDATE_SIG_SLEEP` sets the pause for tests). Then: `format` 1, `target` and `channel` equal to the device's, `serial`
    not below `state/update`'s `serial=` (the last accepted; written by the one internal command
    `update-serial N` under the state lock, only by a run that goes on to download; `--check` writes
    nothing). Each entry of `bases` (newest first): `base`, `uuid` (the received UUID its streams give),

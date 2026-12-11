@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 # Test HTTP server: files of a directory, with byte ranges, a request log, and a "cut" hook:
 # when DIR/../cut holds N, the next *.delta response ends after N bytes (the length it
-# announced stays whole), once.
+# announced stays whole), once. When DIR/../swapsig holds a path, the first channel.json.minisig
+# served is the one in DIR, and the file at that path replaces it afterwards (a publisher that
+# swaps the channel and its signature one after the other).
 import os, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 root, port, log = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+swapf = os.path.join(os.path.dirname(root.rstrip('/')), 'swapsig')
 cutf = os.path.join(os.path.dirname(root.rstrip('/')), 'cut')
 
 
@@ -37,6 +40,10 @@ class H(BaseHTTPRequestHandler):
             body = body[:n]
         self.wfile.write(body)
         self.wfile.flush()
+        if self.path.endswith('/channel.json.minisig') and os.path.exists(swapf):
+            good = open(swapf).read().strip()
+            os.remove(swapf)
+            os.replace(good, p)
         self.close_connection = True
 
 

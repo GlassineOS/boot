@@ -75,7 +75,7 @@ RUN_DIR=$W/run
 UPDATE_CHANNEL_URL=$URL/channel.json
 CONF
 export GLASSINE_DEPLOY_CONF=$W/deploy.conf GLASSINE_DEPLOY_LIB=/p/lib/glassine-state.sh GLASSINE_DEPLOY_ROOT=$W/root
-export GLASSINE_DEPLOY_POWER=$W/power GLASSINE_DEPLOY_NMCLI=/nonexistent
+export GLASSINE_DEPLOY_UPDATE_SIG_SLEEP=0 GLASSINE_DEPLOY_POWER=$W/power GLASSINE_DEPLOY_NMCLI=/nonexistent
 mkdir -p $S/bases $S/state $U/deployments $W/power
 echo c1 > $W/run/booted
 st() { $G status --porcelain | sed -n 2p | tr '\t' '\n' | sed -n "s/^$1=//p"; }
@@ -133,12 +133,20 @@ reset_dev b1; chan 14 b2 b1; s0=$(snap)
 sed -i 's/"serial":14/"serial":15/' $W/www/channel.json
 upd --yes; rc=$?
 ok "tampered channel: exit 10, unchanged" "[ $rc = 10 ] && [ \"\$(snap)\" = $s0 ] && [ ! -e $S/state/update ] && [ \"\$(res reason)\" = signature ]"
+ok "tampered channel: fetched 3 times (1 + 2 retries), then refused" "[ \$(grep -c 'GET /channel.json ' $W/http.log) = 3 ]"
 chan 14 b2 b1; rm $W/www/channel.json.minisig; minisign -S -s $W/bad.sec -m $W/www/channel.json -x $W/www/channel.json.minisig >/dev/null 2>&1
 upd --yes; rc=$?
 ok "channel signed by an unknown key: exit 10, unchanged" "[ $rc = 10 ] && [ \"\$(snap)\" = $s0 ]"
 cp $W/bad.pub $W/root/usr/share/glassine/keys/channel/new.pub
 ok "a second key in the base: the other one verifies" "upd --check && grep -q available $W/o"
 rm $W/root/usr/share/glassine/keys/channel/new.pub
+
+# --- the publisher swaps channel.json and its signature one after the other: a new channel beside the old signature
+reset_dev b1; chan 19 b2 b1; cp $W/www/channel.json.minisig $W/old.sig
+chan 20 b2 b1; cp $W/www/channel.json.minisig $W/new.sig; cp $W/old.sig $W/www/channel.json.minisig
+echo $W/new.sig > $W/swapsig
+ok "a mismatched pair first, the right one on the retry: accepted, both files refetched" "upd --check && grep -q available $W/o && [ \$(grep -c 'GET /channel.json ' $W/http.log) = 2 ] && [ \$(grep -c 'GET /channel.json.minisig ' $W/http.log) = 2 ]"
+rm -f $W/swapsig
 
 # --- a channel for another target
 reset_dev b1; chan 14 b2 b1; sed -i 's/testdev/other/' $W/www/channel.json; rm $W/www/channel.json.minisig
