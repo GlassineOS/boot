@@ -219,7 +219,7 @@ ok "check: PID 1 can't hand over: cold, init" "GLASSINE_DEPLOY_INIT_OK=0 W1=init
 # the target's base needs a feature: the running kernel's manifest must provide it
 btrfs property set -fts $B ro false; echo 'needs=gpu-a5xx' > $B/usr/share/glassine/base.manifest
 ok "check: the kernel doesn't cover the target's base: cold, not-covered" "W1=not-covered why"
-btrfs property set -fts $S/modules/$KR ro false; echo 'provides=gpu-a5xx other' > $S/modules/$KR/kernel.manifest
+btrfs property set -fts $S/modules/$KR ro false; printf 'provides=gpu-a5xx other\nfeatures=1\n' > $S/modules/$KR/kernel.manifest
 ok "check: the kernel's manifest provides what the base needs: soft" "rc && [ \$RC = 0 ]"
 rm $S/modules/$KR/kernel.manifest $B/usr/share/glassine/base.manifest
 btrfs property set -ts $S/modules/$KR ro true; btrfs property set -ts $B ro true
