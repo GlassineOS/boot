@@ -40,6 +40,8 @@ install: glassine-reboot glassine-slot
 	install -Dm755 sbin/glassine-splash-store $(DESTDIR)$(PREFIX)/sbin/glassine-splash-store
 	install -Dm755 sbin/glassine-loader-update $(DESTDIR)$(PREFIX)/sbin/glassine-loader-update
 	install -Dm755 openrc/glassine-deploy-accept $(DESTDIR)$(SYSCONFDIR)/init.d/glassine-deploy-accept
+	install -Dm755 sbin/glassine-update-check $(DESTDIR)$(PREFIX)/sbin/glassine-update-check
+	install -Dm755 openrc/glassine-update-check $(DESTDIR)$(SYSCONFDIR)/init.d/glassine-update-check
 	install -Dm644 lib/glassine-state.sh $(DESTDIR)$(PREFIX)/lib/glassine-boot/glassine-state.sh
 	install -Dm644 lib/glassine-root.sh $(DESTDIR)$(PREFIX)/lib/glassine-boot/glassine-root.sh
 	install -Dm644 lib/glassine-accounts.sh $(DESTDIR)$(PREFIX)/lib/glassine-boot/glassine-accounts.sh
@@ -76,6 +78,7 @@ check:
 	sh test/restart/test.sh
 	sh test/firststart/test.sh
 	sh test/replay/test.sh
+	sh test/update/test.sh
 	sh test/slot/test.sh
 	sh test/blocklist/test.sh
 	sh test/bootpart/test.sh

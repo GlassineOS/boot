@@ -236,6 +236,7 @@ glassine-deploy packages [ID] [--porcelain]
 glassine-deploy switch [--discard-hibernation]
 glassine-deploy accept ID
 glassine-deploy publish
+glassine-deploy update [--check] [--porcelain] [--yes] [--auto] [--record]
 glassine-deploy init POOL_MOUNT [--install-marker]
 ```
 
@@ -258,6 +259,7 @@ glassine-deploy init POOL_MOUNT [--install-marker]
 | `switch` | for a staged deployment: clears its switch layer, carries the migrate list from current (unless `carry=none`), merges the accounts (below), syncs, then sets `candidate=<id> tries=2 staged=`, then the clean-up, the unused bases and the unused module sets. Interrupted = nothing selected, redone in full next time. |
 | `publish` | the loader record's deployment list (`deploys`, `deployN`: previous, candidate, failed, kept; boot-partition.md) written through `glassine-loader-mark deploys` where the board has a loader record, only when it differs. Run by every command that changes the deployments (select, switch, accept, remove, stage) and by the boot-success service on a start that accepts nothing; never fails the command. |
 | `accept ID` | the boot-success service's step: the booted candidate becomes current, the old current becomes previous, then (where userdata is mounted) the old current's meta gets `current_until`, the clean-up, the unused bases and the unused module sets (where userdata is mounted already). Refuses a non-candidate; accepting current is a no-op. |
+| `update` | the system update ([System updates](#system-updates)): fetches the signed channel, downloads what leads from the newest received base of the chain to its newest base, receives each step, stages the result (`stage`, replay as today). Never restarts. |
 | `init POOL_MOUNT` | lays out an empty btrfs that the caller made and mounted (the image builder, for the pool image an installer writes to the system partition): `bases/`, `modules/`, `state/` with `deploy` and `kernel` naming nothing, `.lock`; `--install-marker` adds `state/install`. `state/format` is written last, so a cut `init` reads as not migrated. Refuses a path that is not a mount point, a file system other than btrfs, a subvolume mount (not the top level) and a pool that is not empty. Needs no `deploy.conf` (`GLASSINE_DEPLOY_CONF=/dev/null` on a build host) and no btrfs-progs. The caller then receives the base and the kernel's modules into it. |
 | `restart` | restarts: soft where the rules allow, else cold ([Restart](#restart)). `--check` reports which and why, writing nothing (exit 0 soft, 9 cold); `--soft` restarts only soft (exit 9 otherwise, nothing stopped); `--cold` always cold; `--once ID` starts ID for the incoming session only, by a soft restart. `--restart` on `select`, `rollback`, `reset` and `stage`: the command, then `restart`. |
 | `remove ID` | deletes a deployment's layers from userdata, the way the clean-up does. Refuses the current, candidate, staged and booted deployment, a pinned one (exit 1: `unpin` first) and a mounted one. The previous one: asks first (`--yes`), naming the lost rollback, and clears `previous=`; the last failed one: clears `failed=`. Then the unused bases and the unused module sets. |
@@ -509,6 +511,7 @@ at most 32 characters; empty when the base is not there or holds none.
 | 6 | busy (another writer holds the lock) |
 | 7 | `stage`: the package replay stops: a package does not install or upgrade on the new base, or a version would go down (see `stage BASE` flags); nothing staged |
 | 8 | `select`, `stage`, `reset`: a kernel candidate is set (`glassine-bootimg cancel` drops it; `rollback` and `reset --now` cancel it themselves); `restart --once ID`: the running kernel doesn't cover ID |
+| 10 | `update`: a refused download: the channel's signature, its target or channel name, a serial lower than the last accepted one, a stream's size or sha256, or a stream `receive` refuses (or one that is not the base the channel names); nothing staged |
 | 9 | `restart`: the restart would not be soft (`--check`), or `--soft`/`--once` refused for that reason; nothing stopped |
 
 ## Restart
@@ -629,13 +632,84 @@ which mounts nothing read-write before the hibernation step), makes the system:
   device booting bare with the marker gone; the recovery is the way on from there.
 - Messages go to the kernel log, where the initramfs logs.
 
+## System updates
+
+`glassine-deploy update` implements [specs/014-base-updates](../specs/014-base-updates/spec.md).
+
+1. **Channel.** `UPDATE_CHANNEL_URL` of `deploy.conf`, else
+   `$UPDATE_BASE_URL/channel-<target>-<UPDATE_CHANNEL>/channel.json` (defaults: the GlassineOS/images
+   releases, channel `stable`); `<target>` is the first line of `/usr/share/glassine/target` of the
+   running base. `channel.json.minisig` beside it is verified with `minisign` against **every**
+   `/usr/share/glassine/keys/channel/*.pub` of the running base (one is enough), over the raw bytes,
+   before anything is parsed. Then: `format` 1, `target` and `channel` equal to the device's, `serial`
+   not below `state/update`'s `serial=` (the last accepted; written by the one internal command
+   `update-serial N` under the state lock, only by a run that goes on to download; `--check` writes
+   nothing). Each entry of `bases` (newest first): `base`, `uuid` (the received UUID its streams give),
+   `parent`, optional `delta` and `full`, each an object `{"url", "size", "sha256"}`.
+2. **Path.** Entries are matched by received UUID, never by name. The newest entry whose base is
+   already received here is the start (not only the running deployment's: after a partial chain or
+   a rollback the steps already received are skipped); the path is the deltas after it, oldest first, or
+   the newest `full` when none is received or a delta is missing or does not follow its parent. The
+   newest base already current, candidate or staged: "up to date". The newest base that is the last
+   failed deployment's: not staged again (`skipped`).
+3. **Download.** Into `<userdata prefix>/update/` (userdata), one file per stream named by its sha256
+   (and `.zst`), `curl -C -` (else `wget -c`) into `….part`, resumed by HTTP range when the part
+   is there; size and sha256 are checked before `receive` reads it; a mismatch deletes the file
+   (exit 10). Each stream is deleted once received, so the room needed is the largest remaining one.
+   Short of room: the clean-up rules run first (unused bases, old kept deployments), then exit 5 with
+   the missing KiB. A failed `receive` (exit 10; 5 and 6 pass through) leaves no base; steps received
+   before it stay (valid bases); nothing is staged.
+4. **Stage.** `stage BASE --yes`: exit 7 (decision needed), 8 (kernel) and 5 pass through, nothing staged.
+   An update staged earlier is replaced (`stage` does that); the run is skipped when the newest base
+   is already staged.
+5. **Locking.** One update at a time through `RUN_DIR/update.lock` (exit 6); the state lock is
+   taken only by the `receive`, `stage` and `update-serial` children (each a `glassine-deploy` call),
+   so a long download never keeps the shutdown switch or any other writer out.
+6. **`--auto`** (the periodic job): the check runs, but a download waits (result `waiting`, exit 0) on
+   a metered network (`nmcli -t -g GENERAL.METERED device show` says `yes…`) or a battery under 30 %
+   that is discharging with no supply online (`/sys/class/power_supply`). A manual run ignores both.
+   `--check` with `--auto` is refused.
+7. **`--porcelain`**: `glassine-deploy 1`, then `type=update` (`result`, `reason`, `exit`, `mode`,
+   `target`, `channel`, `serial`, `current`, `newest`, `path` = `none|local|deltas|full`, `steps`,
+   `bytes`, `staged`), then one `type=step` per step (`n`, `kind`, `base`, `size`, `sha256`).
+
+### The update result (`RUN_DIR/update-check`)
+
+Written (atomically, mode 0644) by every update that is not `--check`, and by `--check --record`;
+`--check` alone writes nothing. Settings reads it. `key=value`, one per line, a missing key is
+empty, readers ignore keys they don't know:
+
+| Key | Value |
+|---|---|
+| `format` | `1` |
+| `at` | seconds since the epoch of this run |
+| `mode` | `manual`, `auto`, `check` |
+| `result` | `up-to-date` (`reason`: `current`, `candidate`, `staged`), `available` (check: an update is there), `staged` (this run staged it), `waiting` (`reason`: `metered`, `battery`), `skipped` (the base failed here before), `failed` |
+| `reason` | for `failed`: `signature`, `serial`, `wrong-channel`, `malformed`, `no-stream`, `sha256`, `size`, `receive`, `no-room`, `network`, `download`, `stage`, `system`, `no-jq`/`no-minisign`/`no-btrfs`/`no-downloader`, `no-target`, `no-keys`, … |
+| `exit` | the exit code of a failed run, else `0` |
+| `target`, `channel`, `serial` | what the channel said |
+| `current` | the running deployment's base name |
+| `newest` | the channel's newest base |
+| `path`, `steps`, `bytes` | `none`, `local` (received already, only to stage), `deltas` or `full`; the number of streams; their total size |
+| `staged` | the base this run staged, else empty |
+
+### The periodic job
+
+`openrc/glassine-update-check` runs `glassine-update-check` (in its own process group, so stop ends
+a running download): at the first network after a start (a default route) and then every 6 hours
+of wall-clock time (a failed pass tries again after 30 minutes), by the setting
+`/etc/glassine/system-updates` (carried by the migrate list): `automatic` (also when missing or
+empty) runs `update --auto --yes`; `notify` runs `update --check --record`; `off` does nothing; any
+other word counts as `notify`, never as a download. The image adds the service to the default runlevel
+and needs `jq`, `minisign` and `curl` (or `wget`), besides btrfs-progs.
+
 ### Tools each command needs
 
 The initramfs and every command except the two below run with busybox and e2fsprogs'
 `e2fsck`, `dumpe2fs` and `debugfs` ([boot.md](boot.md#files-in-the-image)). `receive`
 (but `receive --boot`) and `bases remove` need btrfs-progs (and zstd for a `.zst` stream), and the removal of
 unused bases and module sets uses it where it is there (without it, nothing is removed), as does the clean-up's room step (`btrfs filesystem du` for a base's exclusive part; without it, nothing is removed for room); the first start needs
-btrfs-progs (the resize) and e2fsprogs' `mke2fs`. `init` needs neither. So a base that
+btrfs-progs (the resize) and e2fsprogs' `mke2fs`. `init` needs neither. `update` needs `jq`, `minisign`, btrfs-progs and `curl` (or `wget`); `--auto` also reads `nmcli` when it is there. So a base that
 an installer ships must contain btrfs-progs and e2fsprogs.
 
 ## Accepting a candidate
