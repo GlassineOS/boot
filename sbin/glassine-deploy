@@ -24,7 +24,15 @@
 #   glassine-deploy switch [--discard-hibernation]
 #   glassine-deploy accept ID
 #   glassine-deploy publish
+#   glassine-deploy update [--check] [--porcelain] [--yes] [--auto] [--record]
 #   glassine-deploy init POOL_MOUNT [--install-marker]
+#
+# update asks the published channel (signed, specs/014-base-updates) for the newest base of this
+# device's target, downloads what leads there from a base it has (deltas, else the newest full
+# stream), checks it, receives it and stages it (stage BASE, the replay as today); it never
+# restarts. --check only reports; --auto (the periodic job) waits on a metered network or a
+# low battery; --record also writes RUN_DIR/update-check on --check. Exit 10: a refused
+# download (signature, serial, size, sha256, receive).
 #
 # status --no-restart leaves out what a restart now would be (restart=,
 # restart_reason=), which reads the loader record: for a caller that needs only
@@ -124,7 +132,7 @@
 # version), then one record per line: tab-separated key=value fields, the
 # first one type=<record>. Keys may be added within a version.
 #
-# Exit codes: 0 done, 1 error, 2 usage, 3 the state format on the system
+# Exit codes: 0 done, 1 error, 2 usage, 10 update: a refused download, 3 the state format on the system
 # partition is newer than this tool (every command refuses; status still
 # prints both versions), 4 hibernated and refused, 5 not enough space,
 # 6 busy, 7 the replay needs a decision, 8 a kernel candidate is set
@@ -147,6 +155,7 @@ USERDATA_DEV='' USERDATA_MNT=/run/glassine/userdata USERDATA_PREFIX=media/glassi
 RUN_DIR=/run/glassine SOFT_RESTART=yes RESTART_LIMIT_S=20 SWITCH_MIN_CAPACITY=30
 SOFT_START=/usr/lib/glassine-boot/soft-start
 KEEP_UPDATES=1 HIBERNATE_RESERVE_MB=512
+UPDATE_CHANNEL_URL='' UPDATE_CHANNEL=stable UPDATE_BASE_URL=https://github.com/GlassineOS/images/releases/download
 KMSG=${GLASSINE_DEPLOY_KMSG:-/dev/kmsg}
 BOOTIMG=${GLASSINE_BOOTIMG:-/usr/sbin/glassine-bootimg}
 # shellcheck source=/dev/null
@@ -173,7 +182,7 @@ gp_conf_dev USERDATA_DEV glassine.userdata "${GLASSINE_DEPLOY_CMDLINE:-/proc/cmd
 PORCELAIN_VERSION=1
 SWAPFILE="$USERDATA_PREFIX/swap/hibernate"
 GUARD="$USERDATA_PREFIX/swap/hibernate.guard"
-MOUNTED_HERE='' UD_MOUNTED_HERE='' TMP_VIEW='' NEW_DEP='' SWITCHING='' RECV_TMP='' RECV_BEFORE='' RECV_ERR='' GB_REMOVED=''
+U_TMP='' MOUNTED_HERE='' UD_MOUNTED_HERE='' TMP_VIEW='' NEW_DEP='' SWITCHING='' RECV_TMP='' RECV_BEFORE='' RECV_ERR='' GB_REMOVED=''
 GC_BASE_KEEP=''
 # one base update's room on the system partition (64 MiB, an incremental
 # stream of a normal update, × 1.25 for the file system's slack), KiB (the test
@@ -220,6 +229,7 @@ recv_undo() {
 }
 
 cleanup() {
+    if [ "${U_FINAL:-1}" = 1 ] && [ -n "$U_TMP" ]; then rm -rf "$U_TMP"; U_TMP=''; fi
     replay_umount
     [ -n "$REPLAY_TMP" ] && rm -rf "$REPLAY_TMP"
     REPLAY_TMP=''
@@ -2245,10 +2255,354 @@ cmd_init() {
     echo "glassine-deploy: $d laid out (state format $GS_FORMAT_SUPPORTED$_note)"
 }
 
+# --- update (specs/014-base-updates) -------------------------------------------
+# U_ variables hold what the report and the result file say.
+U_RESULT='' U_REASON='' U_EXIT=0 U_SERIAL='' U_CUR='' U_NEWEST='' U_PATH='' U_STEPS=0 U_BYTES=0 U_STAGED='' U_MODE=manual U_TARGET='' U_CHAN=''
+U_REC=0 U_FINAL=1
+
+# upd_rec: RUN_DIR/update-check (docs/deployments.md, "The update result"), atomically
+upd_rec() {
+    [ "$U_REC" = 1 ] || return 0
+    mkdir -p "$RUN_DIR" 2>/dev/null || return 0
+    printf 'format=1\nat=%s\nmode=%s\nresult=%s\nreason=%s\nexit=%s\ntarget=%s\nchannel=%s\nserial=%s\ncurrent=%s\nnewest=%s\npath=%s\nsteps=%s\nbytes=%s\nstaged=%s\n' \
+        "$(date +%s)" "$U_MODE" "$U_RESULT" "$U_REASON" "$U_EXIT" "$U_TARGET" "$U_CHAN" "$U_SERIAL" "$U_CUR" "$U_NEWEST" "$U_PATH" "$U_STEPS" "$U_BYTES" "$U_STAGED" |
+        gs_write "$RUN_DIR/update-check" 2>/dev/null || :
+}
+
+# upd_report RESULT [REASON]: record it and say it (human text, or porcelain records)
+upd_report() {
+    U_RESULT=$1 U_REASON=${2:-}
+    upd_rec
+    if [ "$PORC" = 1 ]; then
+        echo "glassine-deploy $PORCELAIN_VERSION"
+        out type update; out result "$U_RESULT"; out reason "$U_REASON"; out exit "$U_EXIT"; out mode "$U_MODE"
+        out target "$U_TARGET"; out channel "$U_CHAN"; out serial "$U_SERIAL"; out current "$U_CUR"; out newest "$U_NEWEST"
+        out path "$U_PATH"; out steps "$U_STEPS"; out bytes "$U_BYTES"; out staged "$U_STAGED"
+        emit
+        if [ -n "$U_TMP" ] && [ -r "$U_TMP/steps" ]; then
+            _n=0
+            while IFS='|' read -r _k _b _u _url _sz _sh; do
+                _n=$((_n + 1))
+                out type step; out n "$_n"; out kind "$_k"; out base "$_b"; out size "$_sz"; out sha256 "$_sh"
+                emit
+            done < "$U_TMP/steps"
+        fi
+    else
+        case "$U_RESULT" in
+        up-to-date) echo "glassine-deploy: up to date ($U_REASON); base $U_NEWEST" ;;
+        skipped) echo "glassine-deploy: base $U_NEWEST is not staged: $U_REASON" ;;
+        available) echo "glassine-deploy: update available: ${U_CUR:-none} -> $U_NEWEST, $U_PATH ($U_STEPS step(s), $U_BYTES bytes)" ;;
+        waiting) echo "glassine-deploy: update ${U_CUR:-none} -> $U_NEWEST waits: $U_REASON ($U_BYTES bytes to download)" ;;
+        staged) echo "glassine-deploy: update ready: base $U_STAGED is staged; restart to update (any restart applies it)" ;;
+        esac
+    fi
+}
+
+# ufail CODE REASON MESSAGE: record and report a failure, then exit
+ufail() {
+    U_EXIT=$1 _ur=$2; shift 2
+    echo "glassine-deploy: $*" >&2
+    upd_report failed "$_ur"
+    exit "$U_EXIT"
+}
+
+upd_url_ok() {
+    case "$1" in http://?*|https://?*) ;; *) return 1 ;; esac
+    case "$1" in *[!A-Za-z0-9._~:/?\&=%+@,-]*) return 1 ;; esac
+}
+upd_hex() { case "$1" in *[!0-9a-f]*|'') return 1 ;; esac; [ "${#1}" = "$2" ]; }
+upd_num() { case "$1" in *[!0-9]*|'') return 1 ;; esac; }
+# upd_ext URL: .zst for a compressed stream (receive switches on the file name)
+upd_ext() { case "${1%%\?*}" in *.zst) echo .zst ;; esac; }
+
+# upd_fetch URL OUT [resume]: curl, else wget; resumes by range
+upd_fetch() {
+    if command -v curl >/dev/null; then
+        # shellcheck disable=SC2086  # -C - is two words
+        curl -fsSL --connect-timeout 30 --speed-limit 1024 --speed-time 60 ${3:+-C -} -o "$2" "$1"
+    else
+        # shellcheck disable=SC2086
+        wget -q ${3:+-c} -O "$2" "$1"
+    fi
+}
+
+# upd_wait_reason: metered network or battery under 30 % and not charging (FR-013)
+upd_wait_reason() {
+    _nm=${GLASSINE_DEPLOY_NMCLI:-nmcli}
+    if command -v "$_nm" >/dev/null 2>&1 && "$_nm" -t -g GENERAL.METERED device show 2>/dev/null | grep -q '^yes'; then
+        echo metered; return 0
+    fi
+    _ps=${GLASSINE_DEPLOY_POWER:-/sys/class/power_supply}
+    _bat='' _online=0
+    for _d in "$_ps"/*; do
+        [ -d "$_d" ] || continue
+        case $(cat "$_d/type" 2>/dev/null) in
+        Battery) [ -n "$_bat" ] || _bat=$_d ;;
+        *) [ "$(cat "$_d/online" 2>/dev/null)" = 1 ] && _online=1 ;;
+        esac
+    done
+    if [ -n "$_bat" ] && [ "$_online" = 0 ]; then
+        _cap=$(cat "$_bat/capacity" 2>/dev/null)
+        case $(cat "$_bat/status" 2>/dev/null) in Charging|Full) return 0 ;; esac
+        case "$_cap" in ''|*[!0-9]*) return 0 ;; esac
+        [ "$_cap" -ge 30 ] || echo battery
+    fi
+    return 0
+}
+
+upd_chain_line() { sed -n "$(($1 + 1))p" "$U_TMP/chain"; }
+
+# upd_local: name and received UUID of every base on the system partition
+upd_local() {
+    : > "$U_TMP/local"
+    for _ub in "$SYS_DIR"/bases/*; do
+        [ -d "$_ub" ] || continue
+        _uu=$(btrfs subvolume show "$_ub" 2>/dev/null | sed -n 's/^[[:space:]]*Received UUID:[[:space:]]*//p' | head -n 1)
+        case "$_uu" in ''|-) continue ;; esac
+        echo "${_ub##*/} $_uu" >> "$U_TMP/local"
+    done
+}
+upd_name_of() { sed -n "s/^\\([^ ]*\\) $1\$/\\1/p" "$U_TMP/local" | head -n 1; }
+# upd_dep_uuid ID: the received UUID of deployment ID's base
+upd_dep_uuid() {
+    _db=$(meta_kv "$(ud_cat "deployments/$1/meta")" base)
+    [ -n "$_db" ] || return 0
+    sed -n "s/^$_db \\(.*\\)\$/\\1/p" "$U_TMP/local" | head -n 1
+}
+
+sys_release() {
+    [ -n "$MOUNTED_HERE" ] || return 0
+    umount "$MOUNTED_HERE" || echo "glassine-deploy: cannot unmount $MOUNTED_HERE" >&2
+    MOUNTED_HERE=''
+}
+
+cmd_update() {
+    umask 022
+    [ "$AUTO" = 0 ] || [ "$UPD_CHECK" = 0 ] || usage
+    if [ "$UPD_CHECK" = 0 ] || [ "$RECORD" = 1 ]; then U_REC=1; fi
+    U_MODE=manual; [ "$AUTO" = 0 ] || U_MODE=auto; [ "$UPD_CHECK" = 0 ] || U_MODE=check
+    SELF=$0
+    if [ "$UPD_CHECK" = 0 ]; then
+        # one update at a time: its own lock, so a long download never holds the state lock
+        # that the shutdown switch and every other writer need
+        mkdir -p "$RUN_DIR" || die "cannot create $RUN_DIR"
+        exec 8>>"$RUN_DIR/update.lock" || die "cannot open $RUN_DIR/update.lock"
+        flock -n 8 || fail 6 "busy: another update is running"
+    fi
+    for _t in jq minisign btrfs; do command -v "$_t" >/dev/null || ufail 1 "no-$_t" "update needs $_t"; done
+    command -v curl >/dev/null || command -v wget >/dev/null || ufail 1 no-downloader "update needs curl or wget"
+    _root=${GLASSINE_DEPLOY_ROOT:-/}; _root=${_root%/}
+    U_TARGET=$(head -n 1 "$_root/usr/share/glassine/target" 2>/dev/null | tr -d ' \t\r')
+    valid_name "$U_TARGET" || ufail 1 no-target "no usable $_root/usr/share/glassine/target in the running base"
+    U_CHAN=$UPDATE_CHANNEL
+    valid_name "$U_CHAN" || ufail 1 config "UPDATE_CHANNEL is not a name"
+    set -- "$_root"/usr/share/glassine/keys/channel/*.pub
+    [ -e "$1" ] || ufail 1 no-keys "no channel key in $_root/usr/share/glassine/keys/channel"
+    _url=$UPDATE_CHANNEL_URL
+    [ -n "$_url" ] || _url=$UPDATE_BASE_URL/channel-$U_TARGET-$U_CHAN/channel.json
+    mkdir -p "$RUN_DIR" || die "cannot create $RUN_DIR"
+    U_TMP=$(mktemp -d "$RUN_DIR/update.XXXXXX") || die "cannot create a temporary directory in $RUN_DIR"
+
+    # the channel, its signature first, before anything is parsed
+    { upd_fetch "$_url" "$U_TMP/channel.json" && upd_fetch "$_url.minisig" "$U_TMP/channel.json.minisig"; } ||
+        ufail 1 network "cannot download the channel from $_url"
+    _v=0
+    for _k in "$@"; do
+        minisign -Vq -p "$_k" -m "$U_TMP/channel.json" -x "$U_TMP/channel.json.minisig" >/dev/null 2>&1 && { _v=1; break; }
+    done
+    [ "$_v" = 1 ] || ufail 10 signature "the channel's signature does not verify with any channel key; refused"
+    jq -e '.format == 1 and (.serial | type == "number") and (.bases | type == "array") and (.bases | length > 0)' "$U_TMP/channel.json" >/dev/null 2>&1 ||
+        ufail 10 malformed "the channel is not format 1; refused"
+    { [ "$(jq -r '.target' "$U_TMP/channel.json")" = "$U_TARGET" ] && [ "$(jq -r '.channel' "$U_TMP/channel.json")" = "$U_CHAN" ]; } ||
+        ufail 10 wrong-channel "the channel is for another target or channel name; refused"
+    U_SERIAL=$(jq -r '.serial | floor | tostring' "$U_TMP/channel.json")
+    upd_num "$U_SERIAL" || ufail 10 malformed "bad serial in the channel; refused"
+    jq -r '.bases | to_entries[] | [.key, .value.base, .value.uuid, (.value.parent // ""),
+        (.value.delta.url // ""), (.value.delta.size // ""), (.value.delta.sha256 // ""),
+        (.value.full.url // ""), (.value.full.size // ""), (.value.full.sha256 // "")] | map(tostring) | join("|")' \
+        "$U_TMP/channel.json" > "$U_TMP/chain" 2>/dev/null || ufail 10 malformed "the channel's bases are malformed; refused"
+    while IFS='|' read -r _i _b _u _p _du _ds _dh _fu _fs _fh; do
+        valid_name "$_b" && { [ -z "$_p" ] || valid_name "$_p"; } && [ "${#_u}" = 36 ] && upd_hex "$(printf %s "$_u" | tr -d -)" 32 ||
+            ufail 10 malformed "bad base entry in the channel; refused"
+        if [ -n "$_du$_ds$_dh" ]; then
+            { upd_url_ok "$_du" && upd_num "$_ds" && upd_hex "$_dh" 64; } || ufail 10 malformed "bad delta of $_b in the channel; refused"
+        fi
+        if [ -n "$_fu$_fs$_fh" ]; then
+            { upd_url_ok "$_fu" && upd_num "$_fs" && upd_hex "$_fh" 64; } || ufail 10 malformed "bad full stream of $_b in the channel; refused"
+        fi
+    done < "$U_TMP/chain"
+
+    system_open || ufail 1 system "cannot mount $SYSTEM_DEV read-only"
+    format_check
+    [ "$FMT" != none ] || ufail 1 system "the system partition is not migrated (no state/)"
+    S=$SYS_DIR/state
+    _last=$(gs_kv "$S/update" serial)
+    upd_num "$_last" || _last=0
+    [ "$U_SERIAL" -ge "$_last" ] || ufail 10 serial "the channel's serial $U_SERIAL is older than the last accepted $_last; refused"
+
+    upd_local
+    _cur=$(gs_kv "$S/deploy" current)
+    _cu='' _ku='' _su='' _flu=''
+    [ -z "$_cur" ] || _cu=$(upd_dep_uuid "$_cur")
+    _kd=$(gs_kv "$S/deploy" candidate); [ -z "$_kd" ] || _ku=$(upd_dep_uuid "$_kd")
+    _sd=$(gs_kv "$S/deploy" staged); [ -z "$_sd" ] || _su=$(upd_dep_uuid "$_sd")
+    _fd=$(gs_kv "$S/deploy" failed); [ -z "$_fd" ] || _flu=$(upd_dep_uuid "$_fd")
+    [ -z "$_cur" ] || U_CUR=$(meta_kv "$(ud_cat "deployments/$_cur/meta")" base)
+    _n=$(wc -l < "$U_TMP/chain")
+    IFS='|' read -r _i U_NEWEST _nu _p _du _ds _dh _nfu _nfs _nfh <<EOF
+$(upd_chain_line 0)
+EOF
+    U_PATH=none
+    if [ -n "$_cu" ] && [ "$_nu" = "$_cu" ]; then upd_report up-to-date current; return 0; fi
+    if [ -n "$_ku" ] && [ "$_nu" = "$_ku" ]; then upd_report up-to-date candidate; return 0; fi
+    if [ -n "$_su" ] && [ "$_nu" = "$_su" ]; then upd_report up-to-date staged; return 0; fi
+    if [ -n "$_flu" ] && [ "$_nu" = "$_flu" ]; then upd_report skipped "it failed to start here before (the last failed deployment)"; return 0; fi
+
+    # the path: the newest base of the chain that is already received is the start
+    _start='' _i=0
+    while [ "$_i" -lt "$_n" ]; do
+        IFS='|' read -r _x _b _u _rest <<EOF
+$(upd_chain_line "$_i")
+EOF
+        if grep -q " $_u\$" "$U_TMP/local"; then _start=$_i; break; fi
+        _i=$((_i + 1))
+    done
+    : > "$U_TMP/steps"
+    if [ -n "$_start" ] && [ "$_start" -gt 0 ]; then
+        _j=$((_start - 1)) _ok=1
+        while [ "$_j" -ge 0 ]; do
+            IFS='|' read -r _x _b _u _p _du _ds _dh _rest <<EOF
+$(upd_chain_line "$_j")
+EOF
+            IFS='|' read -r _x _pb _rest <<EOF
+$(upd_chain_line $((_j + 1)))
+EOF
+            if [ -z "$_du" ] || { [ -n "$_p" ] && [ "$_p" != "$_pb" ]; }; then _ok=0; break; fi
+            echo "delta|$_b|$_u|$_du|$_ds|$_dh" >> "$U_TMP/steps"
+            _j=$((_j - 1))
+        done
+        [ "$_ok" = 1 ] || { : > "$U_TMP/steps"; _start=''; }
+    fi
+    if [ -z "$_start" ]; then
+        [ -n "$_nfu" ] || ufail 10 no-stream "the channel has no full stream for the newest base; refused"
+        echo "full|$U_NEWEST|$_nu|$_nfu|$_nfs|$_nfh" > "$U_TMP/steps"
+    fi
+    U_STEPS=$(wc -l < "$U_TMP/steps")
+    U_BYTES=$(awk -F'|' '{ s += $5 } END { print s + 0 }' "$U_TMP/steps")
+    if [ "$U_STEPS" = 0 ]; then U_PATH=local
+    elif [ -z "$_start" ]; then U_PATH=full
+    else U_PATH=deltas; fi
+
+    if [ "$UPD_CHECK" = 1 ]; then upd_report available; return 0; fi
+
+    # --- the run ---
+    confirm "Download $U_BYTES bytes and stage base $U_NEWEST?"
+    YES=1
+    if [ "$AUTO" = 1 ] && [ "$U_BYTES" -gt 0 ]; then
+        _w=$(upd_wait_reason)
+        if [ -n "$_w" ]; then upd_report waiting "$_w"; return 0; fi
+    fi
+    sys_release
+    "$SELF" update-serial "$U_SERIAL" </dev/null || ufail $? serial "cannot record the channel's serial"
+    if [ "$U_STEPS" -gt 0 ]; then
+        ud_open_rw
+        DL=$UD/update
+        mkdir -p "$DL" || ufail 1 download-dir "cannot create $DL"
+        # what no step names is old
+        for _f in "$DL"/*; do
+            [ -e "$_f" ] || continue
+            _keep=0
+            while IFS='|' read -r _k _b _u _url _sz _sh; do
+                case "${_f##*/}" in "$_sh"|"$_sh".*) _keep=1 ;; esac
+            done < "$U_TMP/steps"
+            [ "$_keep" = 1 ] || rm -rf "$_f"
+        done
+        # room for the largest remaining stream (each is deleted once received)
+        _max=0
+        while IFS='|' read -r _k _b _u _url _sz _sh; do
+            _have=$(stat -c %s "$DL/$_sh$(upd_ext "$_url").part" 2>/dev/null || echo 0)
+            [ ! -f "$DL/$_sh$(upd_ext "$_url")" ] || _have=$_sz
+            [ $((_sz - _have)) -le "$_max" ] || _max=$((_sz - _have))
+        done < "$U_TMP/steps"
+        _need=$((_max / 1024 + 1024))
+        _free=$(free_k "$UD")
+        if [ -n "$_free" ] && [ "$_free" -lt "$_need" ]; then
+            # the clean-up rules first (unused bases, old kept deployments)
+            U_FINAL=0
+            state_open_rw
+            ud_open_rw
+            gc_deployments; gc_bases; gc_modules
+            cleanup
+            ud_open_rw
+            U_FINAL=1
+            _free=$(free_k "$UD")
+        fi
+        if [ -n "$_free" ] && [ "$_free" -lt "$_need" ]; then
+            ufail 5 no-room "not enough space on userdata for the download: $_need KiB needed, $_free KiB free, $((_need - _free)) KiB missing; nothing staged"
+        fi
+    fi
+    _stage=''
+    while IFS='|' read -r _k _b _u _url _sz _sh; do
+        _f=$DL/$_sh$(upd_ext "$_url")
+        if [ ! -f "$_f" ]; then
+            _part=$_f.part
+            _have=$(stat -c %s "$_part" 2>/dev/null || echo 0)
+            [ "$_have" -le "$_sz" ] || { rm -f "$_part"; _have=0; }
+            if [ "$_have" -lt "$_sz" ]; then
+                if [ "$_have" -gt 0 ]; then upd_fetch "$_url" "$_part" resume </dev/null; else upd_fetch "$_url" "$_part" </dev/null; fi
+                _rc=$?
+                if [ "$_rc" = 33 ]; then rm -f "$_part"; upd_fetch "$_url" "$_part" </dev/null; _rc=$?; fi
+                [ "$_rc" = 0 ] || ufail 1 download "the download of $_url stopped (kept for the next try)"
+            fi
+            [ "$(stat -c %s "$_part")" = "$_sz" ] || { rm -f "$_part"; ufail 10 size "$_url: the size is not the channel's $_sz; refused"; }
+            [ "$(sha256sum "$_part" | cut -d ' ' -f 1)" = "$_sh" ] || { rm -f "$_part"; ufail 10 sha256 "$_url: sha256 differs from the channel's; refused"; }
+            mv "$_part" "$_f" || ufail 1 download "cannot move $_part"
+        fi
+        _o=$("$SELF" receive "$_f" </dev/null); _rc=$?
+        [ -z "$_o" ] || echo "$_o"
+        rm -f "$_f"
+        if [ "$_rc" != 0 ]; then
+            case "$_rc" in 4|5|6) ufail "$_rc" receive "receive of $_b failed (exit $_rc); nothing staged" ;; esac
+            ufail 10 receive "$_b: receive refused the stream; nothing staged"
+        fi
+        _name=$(printf '%s\n' "$_o" | sed -n 's|.*received bases/||p' | tail -n 1)
+        system_open || ufail 1 system "cannot mount $SYSTEM_DEV read-only"
+        upd_local
+        _have_name=$(upd_name_of "$_u")
+        sys_release
+        if [ -z "$_name" ] || [ "$_have_name" != "$_name" ]; then
+            [ -z "$_name" ] || "$SELF" bases remove "$_name" --yes </dev/null >/dev/null 2>&1
+            ufail 10 receive "$_b: the received base is not the one the channel names; refused"
+        fi
+        _stage=$_name
+    done < "$U_TMP/steps"
+    if [ "$U_STEPS" = 0 ]; then
+        system_open || ufail 1 system "cannot mount $SYSTEM_DEV read-only"
+        upd_local
+        _stage=$(upd_name_of "$_nu")
+        sys_release
+        [ -n "$_stage" ] || ufail 1 internal "the newest base vanished"
+    fi
+    "$SELF" stage "$_stage" --yes </dev/null || { _rc=$?; ufail "$_rc" stage "staging $_stage failed (exit $_rc); nothing staged"; }
+    U_STAGED=$_stage
+    upd_report staged
+}
+
+# cmd_update_serial: internal, the update's one write to the state: the channel's
+# serial, never lower than the last accepted one
+cmd_update_serial() {
+    upd_num "$ARG" || usage
+    state_open_rw
+    _last=$(gs_kv "$S/update" serial)
+    upd_num "$_last" || _last=''
+    [ -z "$_last" ] || [ "$ARG" -ge "$_last" ] || fail 10 "serial $ARG is older than the last accepted $_last"
+    [ "$ARG" = "$_last" ] || gs_update "$S/update" "serial=$ARG" "accepted=$(date -u +%Y-%m-%dT%H:%M:%SZ)" || die "cannot write $S/update"
+}
+
 [ $# -ge 1 ] || usage
 CMD=$1; shift
 PORC=0 YES=0 DISCARD=0 FULL=0 NOW=0 MODULES=0 BOOT=0 SHA='' ARG='' NARG=0 FIRST='' KGATE=''
-NOREPLAY=0 ACCEPT_DOWN=0 WITHOUT='' MARKER=0 RS_MODE='' ONCE_ID='' RESTART=0 NORESTART=0
+NOREPLAY=0 ACCEPT_DOWN=0 WITHOUT='' MARKER=0 RS_MODE='' ONCE_ID='' RESTART=0 NORESTART=0 UPD_CHECK=0 AUTO=0 RECORD=0
 while [ $# -gt 0 ]; do
     a=$1; shift
     case "$a" in
@@ -2268,6 +2622,8 @@ while [ $# -gt 0 ]; do
     --check|--soft|--cold) [ -z "$RS_MODE" ] || usage; RS_MODE=${a#--} ;;
     --once) [ $# -ge 1 ] || usage; ONCE_ID=$1; shift ;;
     --restart) RESTART=1 ;;
+    --auto) AUTO=1 ;;
+    --record) RECORD=1 ;;
     --no-restart) NORESTART=1 ;;
     -*) usage ;;
     *) [ "$NARG" = 0 ] && FIRST=$a; ARG=$a; NARG=$((NARG + 1)) ;;
@@ -2275,6 +2631,11 @@ while [ $# -gt 0 ]; do
 done
 # --check/--soft/--cold/--once are restart's; --restart goes with the commands that
 # change what starts next (013 FR-009)
+if [ "$CMD" = update ]; then
+    case "$RS_MODE" in check) UPD_CHECK=1 ;; '') ;; *) usage ;; esac
+    RS_MODE=''
+fi
+[ "$CMD" = update ] || [ "$AUTO$RECORD" = 00 ] || usage
 case "$CMD" in
 restart) [ "$RESTART" = 0 ] || usage ;;
 select|rollback|reset|stage) [ -z "$RS_MODE" ] && [ -z "$ONCE_ID" ] || usage ;;
@@ -2307,5 +2668,7 @@ switch:0) cmd_switch ;;
 accept:1) cmd_accept ;;
 publish:0) cmd_publish ;;
 init:1) cmd_init ;;
+update:0) cmd_update ;;
+update-serial:1) cmd_update_serial ;;
 *) usage ;;
 esac

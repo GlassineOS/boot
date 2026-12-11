@@ -1,0 +1,65 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# glassine-update-check: the periodic system-update check (specs/014-base-updates FR-020).
+# Every UPDATE_INTERVAL seconds (6 hours) of wall-clock time, and at the first network after a
+# start, it reads the setting /etc/glassine/system-updates (automatic | notify | off; missing =
+# automatic, anything else = notify) and runs glassine-deploy update:
+#   automatic  update --auto --yes   (downloads and stages; --auto waits on a metered network
+#                                     or a low battery; any later restart applies it)
+#   notify     update --check --record   (writes the result; downloads nothing)
+#   off        nothing
+# glassine-deploy writes the result to /run/glassine/update-check (docs/deployments.md).
+#   glassine-update-check            the loop (the OpenRC service)
+#   glassine-update-check --once     one pass now, whatever the time, without the network wait
+set -u
+SETTING=${GLASSINE_UPDATE_SETTING:-/etc/glassine/system-updates}
+DEPLOY=${GLASSINE_DEPLOY:-/usr/sbin/glassine-deploy}
+RUN_DIR=${GLASSINE_UPDATE_RUN:-/run/glassine}
+INTERVAL=${GLASSINE_UPDATE_INTERVAL:-21600}
+RETRY=${GLASSINE_UPDATE_RETRY:-1800}
+POLL=${GLASSINE_UPDATE_POLL:-30}
+LAST=$RUN_DIR/update-job
+
+# the service's stop ends the whole process group (a running download, a receive)
+trap 'trap - TERM; kill -TERM 0; exit 143' TERM
+trap 'exit 130' INT
+
+# run CMD…: in the background and waited for, so a TERM acts at once
+run() { "$@" </dev/null & wait $!; }
+
+mode() {
+    _m=automatic
+    [ -r "$SETTING" ] && _m=$(sed -n '1{s/[[:space:]]//g;p}' "$SETTING")
+    case "$_m" in automatic|notify|off) echo "$_m" ;; '') echo automatic ;; *) echo notify ;; esac
+}
+
+net_up() {
+    if [ -n "${GLASSINE_UPDATE_NET:-}" ]; then sh -c "$GLASSINE_UPDATE_NET"; return; fi
+    [ -n "$(ip route show default 2>/dev/null)" ]
+}
+
+# pass: one check by the setting; its exit code
+pass() {
+    case $(mode) in
+    off) return 0 ;;
+    notify) run "$DEPLOY" update --check --record >/dev/null ;;
+    *) run "$DEPLOY" update --auto --yes ;;
+    esac
+}
+
+if [ "${1:-}" = --once ]; then pass; exit $?; fi
+
+mkdir -p "$RUN_DIR"
+while :; do
+    now=$(date +%s)
+    last=$(sed -n 's/^next=//p' "$LAST" 2>/dev/null)
+    case "$last" in ''|*[!0-9]*) last=0 ;; esac
+    # due: none yet, its time passed, or the clock went back by more than an interval
+    if [ "$last" -le "$now" ] || [ "$last" -gt $((now + INTERVAL)) ]; then
+        if net_up; then
+            if pass; then next=$((now + INTERVAL)); else next=$((now + RETRY)); fi
+            echo "next=$next" > "$LAST.new" && mv "$LAST.new" "$LAST"
+        fi
+    fi
+    run sleep "$POLL"
+done
