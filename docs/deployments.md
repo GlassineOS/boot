@@ -230,6 +230,7 @@ glassine-deploy receive FILE --boot [--sha256 HEX] [--discard-hibernation]
 glassine-deploy bases [--porcelain]
 glassine-deploy bases remove BASE [--yes] [--discard-hibernation]
 glassine-deploy remove ID [--yes] [--discard-hibernation]
+glassine-deploy unstage [--yes] [--discard-hibernation]
 glassine-deploy pin ID [--discard-hibernation]
 glassine-deploy unpin ID [--discard-hibernation]
 glassine-deploy packages [ID] [--porcelain]
@@ -260,6 +261,7 @@ glassine-deploy init POOL_MOUNT [--install-marker]
 | `publish` | the loader record's deployment list (`deploys`, `deployN`: previous, candidate, failed, kept; boot-partition.md) written through `glassine-loader-mark deploys` where the board has a loader record, only when it differs. Run by every command that changes the deployments (select, switch, accept, remove, stage) and by the boot-success service on a start that accepts nothing; never fails the command. |
 | `accept ID` | the boot-success service's step: the booted candidate becomes current, the old current becomes previous, then (where userdata is mounted) the old current's meta gets `current_until`, the clean-up, the unused bases and the unused module sets (where userdata is mounted already). Refuses a non-candidate; accepting current is a no-op. |
 | `update` | the system update ([System updates](#system-updates)): fetches the signed channel, downloads what leads from the newest received base of the chain to its newest base, receives each step, stages the result (`stage`, replay as today). Never restarts. |
+| `unstage` | drops the staged deployment (under the state lock): clears `staged=`, deletes its layers the way `remove` does (a pinned one is kept), then the unused bases and module sets. Asks first (`--yes`). Nothing staged: says so, exit 0. Refuses while hibernated (exit 4), like every writer. Writes its base to `state/update` as `declined=`: `update --auto` leaves that base alone ([System updates](#system-updates)). |
 | `init POOL_MOUNT` | lays out an empty btrfs that the caller made and mounted (the image builder, for the pool image an installer writes to the system partition): `bases/`, `modules/`, `state/` with `deploy` and `kernel` naming nothing, `.lock`; `--install-marker` adds `state/install`. `state/format` is written last, so a cut `init` reads as not migrated. Refuses a path that is not a mount point, a file system other than btrfs, a subvolume mount (not the top level) and a pool that is not empty. Needs no `deploy.conf` (`GLASSINE_DEPLOY_CONF=/dev/null` on a build host) and no btrfs-progs. The caller then receives the base and the kernel's modules into it. |
 | `restart` | restarts: soft where the rules allow, else cold ([Restart](#restart)). `--check` reports which and why, writing nothing (exit 0 soft, 9 cold); `--soft` restarts only soft (exit 9 otherwise, nothing stopped); `--cold` always cold; `--once ID` starts ID for the incoming session only, by a soft restart. `--restart` on `select`, `rollback`, `reset` and `stage`: the command, then `restart`. |
 | `remove ID` | deletes a deployment's layers from userdata, the way the clean-up does. Refuses the current, candidate, staged and booted deployment, a pinned one (exit 1: `unpin` first) and a mounted one. The previous one: asks first (`--yes`), naming the lost rollback, and clears `previous=`; the last failed one: clears `failed=`. Then the unused bases and the unused module sets. |
@@ -651,7 +653,11 @@ which mounts nothing read-write before the hibernation step), makes the system:
    a rollback the steps already received are skipped); the path is the deltas after it, oldest first, or
    the newest `full` when none is received or a delta is missing or does not follow its parent. The
    newest base already current, candidate or staged: "up to date". The newest base that is the last
-   failed deployment's: not staged again (`skipped`).
+   failed deployment's: not staged again (`skipped`). The newest base that `unstage` dropped
+   (`state/update`'s `declined=`): `--auto` skips it (`skipped`, reason `declined`), so the periodic
+   job doesn't stage it every 6 hours; `--check` still reports it, a manual `update` installs it, and
+   any run that goes on to stage (a manual one, or `--auto` on a different, newer base) clears `declined=`
+   (in `update-serial`).
 3. **Download.** Into `<userdata prefix>/update/` (userdata), one file per stream named by its sha256
    (and `.zst`), `curl -C -` (else `wget -c`) into `….part`, resumed by HTTP range when the part
    is there; size and sha256 are checked before `receive` reads it; a mismatch deletes the file
@@ -684,7 +690,7 @@ empty, readers ignore keys they don't know:
 | `format` | `1` |
 | `at` | seconds since the epoch of this run |
 | `mode` | `manual`, `auto`, `check` |
-| `result` | `up-to-date` (`reason`: `current`, `candidate`, `staged`), `available` (check: an update is there), `staged` (this run staged it), `waiting` (`reason`: `metered`, `battery`), `skipped` (the base failed here before), `failed` |
+| `result` | `up-to-date` (`reason`: `current`, `candidate`, `staged`), `available` (check: an update is there), `staged` (this run staged it), `waiting` (`reason`: `metered`, `battery`), `skipped` (`reason`: `declined`, the base was dropped with `unstage` and `--auto` leaves it; else the base failed here before), `failed` |
 | `reason` | for `failed`: `signature`, `serial`, `wrong-channel`, `malformed`, `no-stream`, `sha256`, `size`, `receive`, `no-room`, `network`, `download`, `stage`, `system`, `no-jq`/`no-minisign`/`no-btrfs`/`no-downloader`, `no-target`, `no-keys`, … |
 | `exit` | the exit code of a failed run, else `0` |
 | `target`, `channel`, `serial` | what the channel said |

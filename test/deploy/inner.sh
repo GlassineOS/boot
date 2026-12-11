@@ -526,7 +526,10 @@ ok "remove: an unknown id: exit 1; a bad id: exit 2" "$G remove zz --yes 2>/dev/
 ok "remove: the previous one without --yes, no terminal: asks, names the lost rollback, nothing removed" "$G remove c </dev/null 2>$W/err; [ \$? = 1 ] && grep -q 'Rollback to c is lost' $W/err && [ -e $U/deployments/c/meta ] && cmp -s $D $W/before"
 printf 'S1SUSPEND\000' | dd of=$U/swap/hibernate bs=1 seek=4086 conv=notrunc 2>/dev/null
 ok "remove: hibernated: exit 4, nothing removed" "$G remove c --yes </dev/null 2>/dev/null; [ \$? = 4 ] && [ -e $U/deployments/c/meta ] && cmp -s $D $W/before"
+ok "unstage: hibernated: exit 4, still staged, no declined" "$G unstage --yes </dev/null 2>/dev/null; [ \$? = 4 ] && cmp -s $D $W/before && [ -z \"\$(gs_kv $W/sysmnt/state/update declined)\" ]"
 gs_invalidate_file $U/swap/hibernate
+ok "unstage: the staged deployment: staged= cleared, layers gone, declined = its base, the rest of the state kept" "$G unstage --yes >$W/out 2>&1 && [ -z \"\$(gs_kv \$D staged)\" ] && [ ! -e $U/deployments/$R2 ] && [ \"\$(gs_kv $W/sysmnt/state/update declined)\" = gb ] && [ \"\$(gs_kv \$D current)\" = n ] && [ \"\$(gs_kv \$D previous)\" = c ]"
+ok "unstage: nothing staged: exit 0, says so, declined unchanged" "$G unstage --yes >$W/out 2>&1 && grep -q 'nothing staged' $W/out && [ \"\$(gs_kv $W/sysmnt/state/update declined)\" = gb ]"
 ok "remove --yes: the previous one: gone, previous= cleared, the rest of the state kept" "$G remove c --yes >/dev/null && [ ! -e $U/deployments/c ] && [ -z \"\$(gs_kv \$D previous)\" ] && [ \"\$(gs_kv \$D current)\" = n ] && [ \"\$(gs_kv \$D failed)\" = f ] && [ -z \"\$(ls -A $U/deployments.removing)\" ]"
 ok "remove: the last failed one, without asking: gone, failed= cleared" "$G remove f </dev/null >/dev/null && [ ! -e $U/deployments/f ] && [ -z \"\$(gs_kv \$D failed)\" ]"
 mkd k5
