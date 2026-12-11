@@ -202,6 +202,23 @@ echo 80 > $W/power/BAT0/capacity
 upd --auto --yes
 ok "auto, battery 80 %: updates" "[ \"\$(staged_base)\" = b2 ] && [ \"\$(res mode)\" = auto ]"
 
+# --- unstage: dropping a staged update declines it for --auto
+reset_dev b1; chan 30 b2 b1
+ok "unstage with nothing staged: exit 0, says so, no declined" "$G unstage --yes >$W/o 2>$W/e; [ \$? = 0 ] && grep -q 'nothing staged' $W/o && [ -z \"\$(gs_kv $S/state/update declined)\" ]"
+upd --yes
+sid=$(st staged)
+ok "unstage: staged cleared, its layers gone, declined = its base" "$G unstage --yes >$W/o 2>$W/e && [ -z \"\$(st staged)\" ] && [ ! -e $U/deployments/$sid ] && [ \"\$(gs_kv $S/state/update declined)\" = b2 ] && [ \"\$(gs_kv $S/state/deploy current)\" = c1 ]"
+rm -f $W/http.log
+upd --auto --yes; rc=$?
+ok "auto skips the declined base: skipped/declined, exit 0, nothing staged, nothing downloaded" "[ $rc = 0 ] && [ \"\$(res result)\" = skipped ] && [ \"\$(res reason)\" = declined ] && [ -z \"\$(st staged)\" ] && ! grep -q '\.delta\|\.full' $W/http.log"
+:
+ok "check still reports it (declined only holds the periodic job back)" "upd --check --porcelain && grep -q 'result=available' $W/o"
+upd --yes
+ok "a manual update installs it again and clears declined" "[ \"\$(staged_base)\" = b2 ] && [ -z \"\$(gs_kv $S/state/update declined)\" ]"
+$G unstage --yes >/dev/null 2>&1; chan 31 b3 b2 b1
+upd --auto --yes
+ok "a newer base in the channel stages normally under --auto and clears declined" "[ \"\$(staged_base)\" = b3 ] && [ -z \"\$(gs_kv $S/state/update declined)\" ] && [ \"\$(res result)\" = staged ]"
+
 # --- one update at a time
 reset_dev b1
 ( exec 8>>$W/run/update.lock; flock -n 8 && sleep 5 ) & LK=$!

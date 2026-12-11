@@ -18,6 +18,7 @@
 #   glassine-deploy bases [--porcelain]
 #   glassine-deploy bases remove BASE [--yes] [--discard-hibernation]
 #   glassine-deploy remove ID [--yes] [--discard-hibernation]
+#   glassine-deploy unstage [--yes] [--discard-hibernation]
 #   glassine-deploy pin ID [--discard-hibernation]
 #   glassine-deploy unpin ID [--discard-hibernation]
 #   glassine-deploy packages [ID] [--porcelain]
@@ -2217,6 +2218,33 @@ cmd_remove() {
     loader_publish "$SYSTEM_MNT" locked
 }
 
+# cmd_unstage: drops the staged deployment (nothing staged: says so, exit 0). Its
+# base is written to state/update as declined=, so update --auto doesn't stage it
+# again; a manual update, or a newer base, clears it (update-serial).
+cmd_unstage() {
+    state_open_rw
+    _us=$(gs_kv "$S/deploy" staged)
+    [ -n "$_us" ] || { echo "glassine-deploy: nothing staged"; return 0; }
+    ud_open_rw
+    _ub=$(meta_kv "$(ud_cat "deployments/$_us/meta")" base)
+    confirm "Drop the staged deployment $_us? The update is not installed."
+    # the state first: a cut removal leaves a deployment nothing names, which the next clean-up removes
+    gs_update "$S/deploy" staged= || die "cannot write $S/deploy"
+    if [ -n "$_ub" ]; then
+        gs_update "$S/update" "declined=$_ub" || die "cannot write $S/update"
+    fi
+    if [ "$(gs_kv "$UD/deployments/$_us/meta" pinned)" = 1 ]; then
+        echo "glassine-deploy: $_us is pinned; kept"
+    else
+        trash_purge
+        dep_remove "$_us" || :
+    fi
+    echo "glassine-deploy: the staged deployment $_us is dropped${_ub:+; base $_ub is declined for update --auto}"
+    gc_bases
+    gc_modules
+    loader_publish "$SYSTEM_MNT" locked
+}
+
 # pool_mount DIR: DIR is the top level of a mounted btrfs (a mount point of this
 # namespace, file system btrfs, mounted from the file system's root, not a
 # subvolume); the last mount on DIR counts
@@ -2457,6 +2485,8 @@ EOF
     if [ -n "$_ku" ] && [ "$_nu" = "$_ku" ]; then upd_report up-to-date candidate; return 0; fi
     if [ -n "$_su" ] && [ "$_nu" = "$_su" ]; then upd_report up-to-date staged; return 0; fi
     if [ -n "$_flu" ] && [ "$_nu" = "$_flu" ]; then upd_report skipped "it failed to start here before (the last failed deployment)"; return 0; fi
+    # dropped by unstage: only the periodic job leaves it alone (a manual update installs it and clears this)
+    if [ "$AUTO" = 1 ] && [ "$(gs_kv "$S/update" declined)" = "$U_NEWEST" ]; then upd_report skipped declined; return 0; fi
 
     # the path: the newest base of the chain that is already received is the start
     _start='' _i=0
@@ -2597,6 +2627,8 @@ cmd_update_serial() {
     upd_num "$_last" || _last=''
     [ -z "$_last" ] || [ "$ARG" -ge "$_last" ] || fail 10 "serial $ARG is older than the last accepted $_last"
     [ "$ARG" = "$_last" ] || gs_update "$S/update" "serial=$ARG" "accepted=$(date -u +%Y-%m-%dT%H:%M:%SZ)" || die "cannot write $S/update"
+    # an update that goes on to stage (manual, or a different newest base) ends a declined one
+    [ -z "$(gs_kv "$S/update" declined)" ] || gs_update "$S/update" declined= || die "cannot write $S/update"
 }
 
 [ $# -ge 1 ] || usage
@@ -2662,6 +2694,7 @@ receive:1) cmd_receive ;;
 bases:0) cmd_bases ;;
 bases:2) cmd_bases_remove ;;
 remove:1) cmd_remove ;;
+unstage:0) cmd_unstage ;;
 pin:1|unpin:1) cmd_pin ;;
 packages:0|packages:1) cmd_packages ;;
 switch:0) cmd_switch ;;

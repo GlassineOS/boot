@@ -159,7 +159,8 @@ stages the base only once that kernel has been accepted.
   replay that would downgrade or drop a package the person added asks, as `stage` does
   today; an unattended run stages nothing then and reports it.
 - **FR-016** One update runs at a time (the state lock). An update while one is staged
-  replaces the staged one only if the new base is newer.
+  replaces the staged one only if the new base is newer. A staged update that is dropped
+  is declined for the automatic job until a newer base is published or a person installs it.
 - **FR-017** Received but unused bases go with the clean-up of unused bases, as today.
 
 ### Running it
@@ -174,7 +175,7 @@ stages the base only once that kernel has been accepted.
   A person who doesn't want the update drops the staged one in Settings first.
 - **FR-022** Settings shows the current base and its date, the result of the last check,
   the update path and its size, a button to check now, and the staged update with
-  "Restart to update" and a way to drop it.
+  "Restart to update" and a way to drop it ("Don't install"); the automatic job then leaves that update alone.
 
 ### Keys
 
