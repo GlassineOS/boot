@@ -57,11 +57,20 @@ mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev 2>/dev/null
 mkdir -p /dev/pts && mount -t devpts devpts /dev/pts
 
-log() { echo "<3>glassine-boot: $*" > /dev/kmsg; }
+# log: the progress line, kernel level 6 (info): on the console only when the command line
+# lets it (loglevel=7, a developer boot), so a quiet start (a PC's `quiet loglevel=1`)
+# draws nothing over the loader's splash. It is in dmesg and pstore either way.
+# logerr: what leaves a person at a dead screen (the start failed and nothing else will
+# say so): level 0, shown whatever the command line says.
+log() { echo "<6>glassine-boot: $*" > /dev/kmsg; }
+logerr() { echo "<0>glassine-boot: $*" > /dev/kmsg; }
 # The host test's overrides (test/initramfs). Never as PID 1: the kernel puts
 # unknown command line words of the form A=B into PID 1's environment.
 [ $$ = 1 ] && unset GLASSINE_INIT_CMDLINE GLASSINE_INIT_BOARD GLASSINE_INIT_HOOKS GLASSINE_INIT_LIB GLASSINE_INIT_SYSBLOCK GLASSINE_INIT_DEVDIR
 CMDF=${GLASSINE_INIT_CMDLINE:-/proc/cmdline}
+# A quiet start (`quiet`, and no console= as the developer mode and the tests add): this
+# script's own output (a tool's message, a failed mount) stays off the console too.
+case " $(cat "$CMDF" 2>/dev/null) " in *" console="*) ;; *" quiet "*) [ ! -c /dev/null ] || exec >/dev/null 2>&1 ;; esac
 SYSBLOCK=${GLASSINE_INIT_SYSBLOCK:-/sys/class/block} DEVDIR=${GLASSINE_INIT_DEVDIR:-/dev}
 BOARD=${GLASSINE_INIT_BOARD:-/etc/glassine-boot/board.conf}
 HOOKDIR=${GLASSINE_INIT_HOOKS:-/lib/glassine-boot/hooks.d}
@@ -484,10 +493,10 @@ fi
 if [ $DEVMODE != 1 ]; then
     boot_default
     if [ $DEFAULT = 1 ]; then
-        log "default boot FAILED (no developer mode: no USB shell): power off in 60 s"
+        logerr "default boot FAILED (no developer mode: no USB shell): power off in 60 s"
         sleep 60; sync; poweroff -f
     else
-        log "test boot: default boot FAILED: back to the default slot"
+        logerr "test boot: default boot FAILED: back to the default slot"
         sync; reboot -f
     fi
     while :; do sleep 3600; done        # PID 1 never exits
@@ -497,7 +506,7 @@ fi
 # can't, stay here reachable over USB (an auto-return would only loop).
 if [ $DEFAULT = 1 ]; then
     boot_default
-    log "default boot FAILED: staying in the initramfs (telnet $DEVMODE_ADDR)"
+    logerr "default boot FAILED: staying in the initramfs (telnet $DEVMODE_ADDR)"
     touch /tmp/stay
 fi
 
