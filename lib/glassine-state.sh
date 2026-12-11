@@ -238,6 +238,8 @@ gs_power_ok() {
     _gs_bat=''
     for _gs_p in "$1"/*; do
         [ -r "$_gs_p/type" ] || continue
+        # a peripheral's battery (a pen, a keyboard: scope Device) is not the machine's
+        [ "$(cat "$_gs_p/scope" 2>/dev/null)" = Device ] && continue
         case $(cat "$_gs_p/type") in
         Mains|USB|USB_*|Wireless) [ "$(cat "$_gs_p/online" 2>/dev/null)" = 1 ] && { GS_POWER_WHY="charger ${_gs_p##*/}"; return 0; } ;;
         Battery) _gs_bat=$(cat "$_gs_p/capacity" 2>/dev/null) ;;

@@ -350,6 +350,8 @@ gk_power_ok() {
     _bat='' GK_POWER=''
     for _p in "$GK_PSDIR"/*; do
         [ -r "$_p/type" ] || continue
+        # a peripheral's battery (a pen, a keyboard: scope Device) is not the machine's
+        [ "$(cat "$_p/scope" 2>/dev/null)" = Device ] && continue
         case $(cat "$_p/type") in
         Mains|USB|USB_*|Wireless) [ "$(cat "$_p/online" 2>/dev/null)" = 1 ] && { GK_POWER="charger ${_p##*/}"; return 0; } ;;
         Battery) _bat=$(cat "$_p/capacity" 2>/dev/null) ;;
