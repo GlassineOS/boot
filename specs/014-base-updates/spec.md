@@ -36,7 +36,7 @@ Packages (`apk`) and Flatpaks update on their own paths and are not part of this
 
 | Term | Meaning |
 |---|---|
-| target | what a base is built for, as images names it (`uefi-pc`, `onyx-noteair`, …); a base records its target in a file of its own (`/usr/share/glassine/target`, written by the build), so a device reads it from the base it runs |
+| target | what a base is built for, as images names it (`uefi-pc`, a device's own target, …); a base records its target in a file of its own (`/usr/share/glassine/target`, written by the build), so a device reads it from the base it runs |
 | channel | the published list of a target's bases, newest first, and how to get each: one file per target and channel name (`stable` for now) |
 | chain | the bases in a channel joined by their deltas: each entry names its parent and the delta from it |
 | step | one delta in the chain, from a base to the next one |
