@@ -1,13 +1,13 @@
 #!/sbin/openrc-run
 # The periodic system-update check (glassine-update-check, specs/014-base-updates FR-020):
 # every 6 hours and at the first network after a start, by the setting
-# /etc/glassine/system-updates. Started in its own process group, so that stop ends a
-# running download and receive with it.
+# /etc/glassine/system-updates. The service runs in the background as its own session and
+# process group (start-stop-daemon --background), so that stop ends a running download and
+# receive with it. Not through setsid(1): that forks, and the service reads as crashed.
 # shellcheck disable=SC2034  # read by openrc-run
 description="glassine: check for system updates (automatic, notify or off)"
 
-command=/usr/bin/setsid
-command_args=/usr/sbin/glassine-update-check
+command=/usr/sbin/glassine-update-check
 command_background=true
 pidfile=/run/glassine-update-check.pid
 
