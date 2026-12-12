@@ -133,8 +133,13 @@ stages the base only once that kernel has been accepted.
   UUID), so the publisher first obtains that base from its published full stream or its
   chain, never from a rebuild.
 - **FR-006** Streams are published as assets of GitHub Releases of GlassineOS/images
-  (public, readable without a login). The channel itself is published where its URL
-  stays fixed.
+  (public, readable without a login). Releases are immutable: an asset is never replaced
+  or deleted; the newest base's full stream is the only asset of a release of its own,
+  which is deleted whole when a newer base takes over, and a base's delta is in the base's
+  release. The channel is two files in a git branch served by GitHub Pages (immutable
+  releases can't hold a file that changes), at the fixed URL
+  `https://glassineos.github.io/images/channel/<target>/<channel>/channel.json` with
+  `channel.json.minisig` beside it; both are replaced in one commit.
 
 ### The device
 
