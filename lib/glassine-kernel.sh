@@ -121,7 +121,7 @@ gk_open() {
     gs_format_ok "$_v" || fail 3 "state format $_v is newer than this tool ($GS_FORMAT_SUPPORTED); update glassine-bootimg"
     [ "${1:-}" = rw ] || return 0
     [ -z "$GK_LOCKED" ] || return 0     # promote's deferred install: the lock is held already
-    : >>"$S/.lock" 2>/dev/null || die "$S is not writable"
+    gs_lock_init "$S" || die "$S is not writable"
     gs_lock "$S" || fail 6 "busy: another glassine-bootimg or glassine-deploy holds $S/.lock"
     GK_LOCKED=1
     mkdir -p "$BI" || die "cannot create $BI"

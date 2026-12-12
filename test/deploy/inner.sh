@@ -486,6 +486,38 @@ ok "packages: an unknown deployment: exit 1; a bad id: exit 2" "$G packages zz 2
 rm -f $W/run/booted
 ok "packages of a deployment that is not running, userdata not mounted: refused" "mv $W/udmnt $W/udmnt.x; $G packages pk 2>$W/err; r=\$?; mv $W/udmnt.x $W/udmnt; [ \$r = 1 ]"
 
+
+# --- hardening: private temp dirs, plain package names (root work) ------------------
+# the packages report ignores an inherited TMPDIR: pointing it at a plain file would
+# have broken the old fixed-name directory; the scratch lives in RUN_DIR, removed after
+: > $W/evil; echo pk > $W/run/booted
+ok "packages: TMPDIR is not honoured for the root work's scratch" "TMPDIR=$W/evil GLASSINE_DEPLOY_ROOT=$PV GLASSINE_DEPLOY_APK=$W/apkstub $G packages pk --porcelain >/dev/null 2>$W/err && [ -z \"\$(ls $W/run | grep 'pkg-tmp')\" ]"
+ok "no root tool or library names a fixed or \$\$-based path under /tmp, or reads TMPDIR" "! grep -nE '(/tmp/[A-Za-z0-9_.-]|\\\$\\{?TMPDIR)' /p/sbin/* /p/lib/glassine-*.sh /p/openrc/* | grep -v '^[^:]*:[0-9]*:[[:space:]]*#'"
+rm -f $W/run/booted
+HF='priv_dir pkg_entry_ok replay_list'
+for f in $HF; do eval "$(sed -n "/^$f() {/,/^}/p" $G)"; done
+RUN_DIR=$W/privrun; mkdir -p $RUN_DIR
+ok "priv_dir: a new 0700 directory in RUN_DIR, a different one each time, TMPDIR ignored" "a=\$(TMPDIR=/tmp priv_dir x) && b=\$(priv_dir x) && [ \"\$a\" != \"\$b\" ] && [ \"\$(stat -c %a \$a)\" = 700 ] && [ \"\${a#$RUN_DIR/x.}\" != \"\$a\" ]"
+mkdir -p $RUN_DIR/x.AAAAAA; ln -s /etc $RUN_DIR/y.BBBBBB
+ok "priv_dir: planted names are never reused (mktemp -d is exclusive)" "a=\$(priv_dir x) && [ -d \$a ] && [ ! -L \$a ] && [ \"\$(stat -c %a \$a)\" = 700 ]"
+for e in alpine-base vim=9.1-r0 'vim>=9.1' 'vim<2' 'vim~9.1' 'sway@edge' '!bad' 'gtk+3.0' 'a.b_c-d'; do
+    ok "pkg_entry_ok accepts '$e'" "pkg_entry_ok '$e'"
+done
+for e in --allow-untrusted -X -Xhttp://x --repository=/tmp/r /tmp/x.apk ./x.apk 'a b' 'a;id' 'a$(id)' '`id`' 'a|b' 'a&b' '' '-' '!-x' 'a*'; do
+    ok "pkg_entry_ok refuses '$e'" "! pkg_entry_ok '$e'"
+done
+ok "pkg_entry_ok refuses quotes" "! pkg_entry_ok \"a'b\" && ! pkg_entry_ok 'a\"b'"
+fail() { _c=$1; shift; echo "glassine-deploy: $*" >&2; exit "$_c"; }
+RA=$W/replay-args; replay_apk() { printf '%s\n' "$@" > $RA; }
+printf 'alpine-base\nvim>=9.1\nsway@edge\n' > $W/list
+ok "replay_list: each line is one argument, after --" "( replay_list add $W/list ) && [ \"\$(tr '\\n' ' ' < $RA)\" = 'add -- alpine-base vim>=9.1 sway@edge ' ]"
+for bad in '--allow-untrusted' '-X http://x/y' '/tmp/evil.apk' 'ok --allow-untrusted' '--repository=/tmp/r'; do
+    printf 'alpine-base\n%s\n' "$bad" > $W/list; rm -f $RA
+    ok "replay_list: a list with '$bad' is refused (exit 7), apk never runs" "( replay_list add $W/list ) 2>$W/err; [ \$? = 7 ] && [ ! -e $RA ] && grep -q 'refusing the package entry' $W/err"
+done
+: > $W/list
+ok "replay_list: an empty list runs nothing" "rm -f $RA; ( replay_list add $W/list ) && [ ! -e $RA ]"
+
 # --- clean-up and remove (fake mounts) -------------------------------------------
 rm -rf $U/deployments $U/deployments.removing; mkdir -p $W/sysmnt/bases/gb
 mkd() { for d in "$@"; do mkdir -p $U/deployments/$d/build $U/deployments/$d/switch/etc $U/deployments/$d/work; printf 'base=gb\nkind=reset\ncarry=none\n' > $U/deployments/$d/meta; echo x > $U/deployments/$d/switch/etc/f; done; }
@@ -502,6 +534,26 @@ deps() { ls $U/deployments | tr '\n' ' '; }
 ok "accept: the clean-up keeps current, previous, candidate, staged, the last failed one, the booted and the mounted one; the rest goes (the old previous by the count of 1)" "$G accept n >$W/out 2>$W/err && [ \"\$(deps)\" = 'bt c f mt n s ' ] && grep -q 'clean-up: removed k1 k2 oldf$' $W/out && grep -q 'deployment p removed: count (this device keeps 1)' $W/out && grep -q 'deployment mt is mounted; not removed' $W/err"
 ok "accept: the state is the accept's (previous = the old current), nothing else touched" "[ \"\$(gs_kv \$D current)\" = n ] && [ \"\$(gs_kv \$D previous)\" = c ] && [ \"\$(gs_kv \$D staged)\" = s ] && [ \"\$(gs_kv \$D failed)\" = f ] && [ -z \"\$(gs_kv \$D candidate)\" ]"
 ok "accept publishes the list after its clean-up: previous c, failed f, kept bt and mt (no version, no date: no label); not the current n nor the staged s" "[ \"\$(tr '\\n' ' ' < $W/list)\" = 'c previous f failed bt kept mt kept ' ] && grep -qx locked=1 $W/lenv"
+
+# --- hardening: root-only lock files; busy never changes the state --------------------
+. /p/lib/glassine-state.sh
+LD=$W/lockd; mkdir -p $LD
+ok "gs_lock: a missing state/.lock is made 0600" "gs_lock $LD && [ \"\$(stat -c %a $LD/.lock)\" = 600 ]"
+( gs_lock $LD && exit 0 ) ; exec 9>&-
+rm -f $LD/.lock; ( umask 022; : > $LD/.lock )
+( flock -s $LD/.lock sleep 2 ) & hp=$!; sleep 0.3
+ok "gs_lock: an old 0644 lock file held by a reader: replaced by a 0600 one, the lock is ours" "gs_lock $LD && [ \"\$(stat -c %a $LD/.lock)\" = 600 ]"
+exec 9>&-; wait $hp 2>/dev/null
+( flock -x $LD/.lock sleep 2 ) & hp=$!; sleep 0.3
+ok "gs_lock: a held 0600 lock is busy (exit 1), the file kept" "gs_lock $LD; [ \$? = 1 ] && [ \"\$(stat -c %a $LD/.lock)\" = 600 ]"
+exec 9>&-; wait $hp 2>/dev/null
+ok "the deploy tools make their locks with gs_lock_init, apk/update locks 0600" "! grep -n ': >>\"\$S/.lock\"' /p/sbin/glassine-deploy /p/lib/glassine-kernel.sh && grep -q 'umask 077; : >> \"\$RUN_DIR/update.lock\"' /p/sbin/glassine-deploy && grep -q 'umask 077; : >> \"\$RUN_DIR/apk.lock\"' /p/sbin/glassine"
+ok "the accept path waits a day by default on a busy state (never gives up after minutes)" "grep -q 'ACCEPT_BUSY_S:-86400' /p/sbin/glassine-deploy-accept && grep -q 'ACCEPT_BUSY_S=86400' /p/sbin/glassine-loader-mark"
+cp $D $W/deploy.before
+export GLASSINE_DEPLOY_FAKE_MOUNTS=1
+( flock -x $W/sysmnt/state/.lock sleep 2 ) & hp=$!; sleep 0.3
+ok "accept while another process holds the state lock: exit 6, no state change (no try used, no rollback)" "$G accept n >/dev/null 2>$W/err; [ \$? = 6 ] && grep -q busy $W/err && cmp -s $D $W/deploy.before"
+wait $hp 2>/dev/null
 ok "clean-up: nothing left in deployments.removing; list shows the mounted one as kept" "[ -z \"\$(ls -A $U/deployments.removing)\" ] && [ \"\$(lst mt state)\" = kept ] && [ \"\$(lst f state)\" = failed ]"
 # a switch (carry=none) is a clean-up point too; an rm that is cut off leaves the
 # removal out of deployments/, and the next clean-up finishes it

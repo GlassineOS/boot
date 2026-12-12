@@ -46,8 +46,26 @@ gs_update() {
 # gs_set FILE KEY VALUE: rewrite one key of a key=value file atomically
 gs_set() { gs_update "$1" "$2=$3"; }
 
+# gs_lock_init STATEDIR: state/.lock exists, root-only (0600). flock works on a
+# read-only descriptor, so a lock file anyone may open is a lock anyone can hold
+# forever: a lock file of another mode (made before this, 0644) is replaced by a
+# new 0600 one (rename: whoever still holds the old inode holds nothing now).
+# 1 = cannot be written.
+gs_lock_init() {
+    _gs_lf="$1/.lock"
+    if [ -e "$_gs_lf" ]; then
+        _gs_lm=$(stat -c %a "$_gs_lf" 2>/dev/null)
+        [ -z "$_gs_lm" ] || [ "$_gs_lm" = 600 ] && return 0
+        ( umask 077; : > "$_gs_lf.new" ) 2>/dev/null && chmod 600 "$_gs_lf.new" && mv -f "$_gs_lf.new" "$_gs_lf" ||
+            { rm -f "$_gs_lf.new"; return 1; }
+    else
+        ( umask 077; : > "$_gs_lf" ) 2>/dev/null || return 1
+    fi
+}
+
 # gs_lock STATEDIR: take state/.lock (flock, fd 9, held until exit); 1 if busy
 gs_lock() {
+    gs_lock_init "$1" || return 1
     exec 9>>"$1/.lock" || return 1
     flock -n 9
 }
