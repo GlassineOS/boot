@@ -23,12 +23,15 @@ mkbase() { # NAME PARENT
     else btrfs -q subvolume create $W/pub/$1; fi
     mkdir -p $W/pub/$1/etc; printf 'root:x:0:0::/root:/bin/sh\n' > $W/pub/$1/etc/passwd; echo "$1" > $W/pub/$1/etc/marker
     dd if=/dev/urandom of=$W/pub/$1/blob bs=1k count=${3:-256} 2>/dev/null
+    # kb: a base that needs a kernel feature (its base.manifest, as the images' build writes it)
+    [ "$1" != kb ] || { mkdir -p $W/pub/kb/usr/share/glassine; printf 'format=1\nneeds=feat-x\n' > $W/pub/kb/usr/share/glassine/base.manifest; }
     btrfs property set -ts $W/pub/$1 ro true
     btrfs send -q -f $W/www/$1.full $W/pub/$1
     [ -z "$2" ] || btrfs send -q -p $W/pub/$2 -f $W/www/$1.delta $W/pub/$1
 }
 mkbase b1 '' 64; mkbase b2 b1 3072; mkbase b3 b2 64; mkbase b4 b3 64
 mkbase off0 '' 64
+mkbase kb '' 64
 pu() { btrfs subvolume show $W/pub/$1 | sed -n 's/^[[:space:]]*UUID:[[:space:]]*//p' | head -n 1; }
 parent_of() { case $1 in b2) echo b1 ;; b3) echo b2 ;; b4) echo b3 ;; *) echo ;; esac; }
 
@@ -227,6 +230,41 @@ $G unstage --yes >/dev/null 2>&1; chan 31 b3 b2 b1
 upd --auto --yes
 ok "a newer base in the channel stages normally under --auto and clears declined" "[ \"\$(staged_base)\" = b3 ] && [ -z \"\$(gs_kv $S/state/update declined)\" ] && [ \"\$(res result)\" = staged ]"
 
+# --- no channel for this device: not an error (exit 11), plain words, the detail in the log
+reset_dev b1; chan 40 b2 b1
+mkdir -p $W/root-old
+s0=$(snap)
+rc=0; GLASSINE_DEPLOY_ROOT=$W/root-old $G update --check --porcelain >$W/o 2>$W/e || rc=$?
+ok "a base without the target marker: exit 11, result unavailable/no-target, nothing on stderr, nothing changed" "[ $rc = 11 ] && grep -q 'result=unavailable' $W/o && grep -q 'reason=no-target' $W/o && grep -q 'exit=11' $W/o && [ ! -s $W/e ] && [ \"\$(snap)\" = $s0 ]"
+rc=0; GLASSINE_DEPLOY_ROOT=$W/root-old $G update --check --record >$W/o 2>$W/e || rc=$?
+ok "the plain words, without the file names" "grep -qx 'glassine-deploy: no updates are published for this device yet' $W/o && ! grep -q 'usr/share' $W/o $W/e && [ \"\$(res result)\" = unavailable ] && [ \"\$(res exit)\" = 11 ]"
+rc=0; GLASSINE_DEPLOY_ROOT=$W/root-old $G update --yes >$W/o 2>$W/e || rc=$?
+ok "a manual update says the same, exit 11, nothing staged" "[ $rc = 11 ] && [ -z \"\$(st staged)\" ] && [ \"\$(snap)\" = $s0 ]"
+mv $W/www/channel.json $W/www/channel.json.away; mv $W/www/channel.json.minisig $W/www/channel.json.minisig.away
+rc=0; upd --check --porcelain || rc=$?
+ok "a target whose channel is not published (404): exit 11, unavailable/no-channel" "[ $rc = 11 ] && grep -q 'result=unavailable' $W/o && grep -q 'reason=no-channel' $W/o && [ \"\$(snap)\" = $s0 ]"
+rc=0; upd --auto --yes || rc=$?
+ok "the periodic job's run says the same (exit 11), nothing downloaded" "[ $rc = 11 ] && [ \"\$(res result)\" = unavailable ] && [ \"\$(res mode)\" = auto ] && [ ! -e $S/state/update ]"
+mv $W/www/channel.json.away $W/www/channel.json; mv $W/www/channel.json.minisig.away $W/www/channel.json.minisig
+rc=0; sed "s|^UPDATE_CHANNEL_URL=.*|UPDATE_CHANNEL_URL=http://127.0.0.1:1/channel.json|" $W/deploy.conf > $W/deploy.conf.down
+GLASSINE_DEPLOY_CONF=$W/deploy.conf.down $G update --check >$W/o 2>$W/e || rc=$?
+ok "a server that cannot be reached is still an error (exit 1, network)" "[ $rc = 1 ] && grep -q 'cannot download the channel' $W/e"
+upd --check
+ok "the published channel is read again once it is there" "grep -q 'update available' $W/o"
+
+# --- the kernel: a base that needs a feature the accepted kernel does not provide is received, not staged
+reset_dev b1; chan 41 kb
+mkdir -p $S/modules/kt; printf 'format=1\nfeatures=1\nprovides=feat-y\n' > $S/modules/kt/kernel.manifest
+printf 'current=kt\nprevious=\n' > $S/state/kernel
+rc=0; upd --yes || rc=$?
+ok "kernel does not cover the base: exit 8, the base is received, nothing staged" "[ $rc = 8 ] && [ -d $S/bases/kb ] && [ -z \"\$(st staged)\" ] && [ \"\$(res result)\" = waiting ] && [ \"\$(res reason)\" = kernel ] && [ \"\$(res exit)\" = 8 ]"
+rm -f $W/http.log; rc=0; upd --yes || rc=$?
+ok "the next run does not download the base again and waits the same" "[ $rc = 8 ] && [ -z \"\$(st staged)\" ] && ! grep -q 'kb.full' $W/http.log"
+printf 'format=1\nfeatures=1\nprovides=feat-y feat-x\n' > $S/modules/kt/kernel.manifest
+rc=0; upd --yes || rc=$?
+ok "once the accepted kernel provides it, the base is staged" "[ $rc = 0 ] && [ \"\$(staged_base)\" = kb ] && [ \"\$(res result)\" = staged ]"
+rm -rf $S/modules $S/state/kernel
+
 # --- one update at a time
 reset_dev b1
 ( exec 8>>$W/run/update.lock; flock -n 8 && sleep 5 ) & LK=$!
@@ -257,6 +295,20 @@ JB=$!; sleep 4
 ok "job loop: one check at the first network, not one per poll" "[ \"\$(wc -l < $W/job.log)\" = 1 ]"
 kill -TERM $JB 2>/dev/null; sleep 1
 ok "job loop: stop ends it" "! kill -0 $JB 2>/dev/null"
+# a pass that ends 11 (nothing published) or 8 (waits for a kernel) is a finished check: the next one is an
+# interval away, not a retry away; a failure is tried again after the retry time
+cat > $W/fake-deploy2 <<'FD'
+#!/bin/sh
+exit $(cat /w/job.rc)
+FD
+chmod +x $W/fake-deploy2
+for c in 0:21600 11:21600 8:21600 1:60; do
+    echo "${c%%:*}" > $W/job.rc; rm -f $W/jobrun/update-job
+    GLASSINE_DEPLOY=$W/fake-deploy2 GLASSINE_UPDATE_SETTING=$W/setting GLASSINE_UPDATE_RUN=$W/jobrun GLASSINE_UPDATE_POLL=1 GLASSINE_UPDATE_NET=true GLASSINE_UPDATE_INTERVAL=21600 GLASSINE_UPDATE_RETRY=60 setsid sh /p/sbin/glassine-update-check &
+    JB=$!; sleep 3; kill -TERM $JB 2>/dev/null; sleep 1
+    n=$(sed -n 's/^next=//p' $W/jobrun/update-job); d=$((n - $(date +%s)))
+    ok "job loop: a pass ending ${c%%:*} is next due in ${c##*:} s" "[ $d -le ${c##*:} ] && [ $d -gt $((${c##*:} - 30)) ]"
+done
 
 kill $SRV 2>/dev/null
 umount $W/sysmnt $W/udmnt $W/pub 2>/dev/null; losetup -d "$SD" "$UDEV" "$PL" 2>/dev/null

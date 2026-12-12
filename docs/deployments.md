@@ -514,6 +514,7 @@ at most 32 characters; empty when the base is not there or holds none.
 | 7 | `stage`: the package replay stops: a package does not install or upgrade on the new base, or a version would go down (see `stage BASE` flags); nothing staged |
 | 8 | `select`, `stage`, `reset`: a kernel candidate is set (`glassine-bootimg cancel` drops it; `rollback` and `reset --now` cancel it themselves); `restart --once ID`: the running kernel doesn't cover ID |
 | 10 | `update`: a refused download: the channel's signature, its target or channel name, a serial lower than the last accepted one, a stream's size or sha256, or a stream `receive` refuses (or one that is not the base the channel names); nothing staged |
+| 11 | `update`: no updates are published for this device: its base has no target marker (`/usr/share/glassine/target`, a base built before the marker) or the channel of its target is not published (HTTP 404). Not an error: nothing was wrong and nothing changed; the words say so and the detail goes to the log |
 | 9 | `restart`: the restart would not be soft (`--check`), or `--soft`/`--once` refused for that reason; nothing stopped |
 
 ## Restart
@@ -638,6 +639,7 @@ which mounts nothing read-write before the hibernation step), makes the system:
 
 `glassine-deploy update` implements [specs/014-base-updates](../specs/014-base-updates/spec.md).
 
+0. **No channel.** The first thing `update` reads is the target marker of the running base. A base without a usable one, and a channel URL the server answers with 404, end the run with exit 11, result `unavailable` (reason `no-target` or `no-channel`), and the line `no updates are published for this device yet`; the technical detail (the file or URL, the target and channel name) goes to the log (`logger`, tag `glassine-deploy`). This comes before the tools are checked, so a base that lacks `jq` or `minisign` says the same. Any other failure to download the channel (no network, a server error) stays exit 1, reason `network`.
 1. **Channel.** `UPDATE_CHANNEL_URL` of `deploy.conf`, else
    `$UPDATE_BASE_URL/channel/<target>/<UPDATE_CHANNEL>/channel.json` (defaults: the GlassineOS/images
    GitHub Pages site, `https://glassineos.github.io/images`, channel `stable`); `<target>` is the first line of `/usr/share/glassine/target` of the
@@ -668,7 +670,7 @@ which mounts nothing read-write before the hibernation step), makes the system:
    Short of room: the clean-up rules run first (unused bases, old kept deployments), then exit 5 with
    the missing KiB. A failed `receive` (exit 10; 5 and 6 pass through) leaves no base; steps received
    before it stay (valid bases); nothing is staged.
-4. **Stage.** `stage BASE --yes`: exit 7 (decision needed), 8 (kernel) and 5 pass through, nothing staged.
+4. **Stage.** `stage BASE --yes`: exit 7 (decision needed) and 5 pass through, nothing staged. Exit 8 (the accepted kernel doesn't provide a feature the base needs, or a kernel trial is running) leaves the base received and nothing staged, result `waiting` (reason `kernel`): the next run stages it, without downloading again, once a kernel that covers it has been accepted.
    An update staged earlier is replaced (`stage` does that); the run is skipped when the newest base
    is already staged.
 5. **Locking.** One update at a time through `RUN_DIR/update.lock` (exit 6); the state lock is
@@ -693,7 +695,7 @@ empty, readers ignore keys they don't know:
 | `format` | `1` |
 | `at` | seconds since the epoch of this run |
 | `mode` | `manual`, `auto`, `check` |
-| `result` | `up-to-date` (`reason`: `current`, `candidate`, `staged`), `available` (check: an update is there), `staged` (this run staged it), `waiting` (`reason`: `metered`, `battery`), `skipped` (`reason`: `declined`, the base was dropped with `unstage` and `--auto` leaves it; else the base failed here before), `failed` |
+| `result` | `up-to-date` (`reason`: `current`, `candidate`, `staged`), `available` (check: an update is there), `staged` (this run staged it), `waiting` (`reason`: `metered`, `battery`, `kernel`: the base is received, the accepted kernel doesn't cover it; exit 8), `unavailable` (`reason`: `no-target`, `no-channel`; exit 11: no updates are published for this device), `skipped` (`reason`: `declined`, the base was dropped with `unstage` and `--auto` leaves it; else the base failed here before), `failed` |
 | `reason` | for `failed`: `signature`, `serial`, `wrong-channel`, `malformed`, `no-stream`, `sha256`, `size`, `receive`, `no-room`, `network`, `download`, `stage`, `system`, `no-jq`/`no-minisign`/`no-btrfs`/`no-downloader`, `no-target`, `no-keys`, … |
 | `exit` | the exit code of a failed run, else `0` |
 | `target`, `channel`, `serial` | what the channel said |
@@ -706,7 +708,8 @@ empty, readers ignore keys they don't know:
 
 `openrc/glassine-update-check` runs `glassine-update-check` (in its own process group, so stop ends
 a running download): at the first network after a start (a default route) and then every 6 hours
-of wall-clock time (a failed pass tries again after 30 minutes), by the setting
+of wall-clock time (a failed pass tries again after 30 minutes; a pass that ends 8 or 11 is a finished
+check, not a failure), by the setting
 `/etc/glassine/system-updates` (carried by the migrate list): `automatic` (also when missing or
 empty) runs `update --auto --yes`; `notify` runs `update --check --record`; `off` does nothing; any
 other word counts as `notify`, never as a download. The image adds the service to the default runlevel
