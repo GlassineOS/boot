@@ -99,7 +99,8 @@
 # set and clear pinned=1 in a deployment's meta: a pinned one is never removed
 # by itself.
 # packages lists how a deployment's packages differ from its base's (current
-# by default): added and removed world entries, packages installed in another
+# by default): added and removed world entries (an added one that the base has
+# installed already, as a dependency, is not listed; it stays in the world), packages installed in another
 # version (raised/lowered, by apk version -t when apk is there, else changed);
 # derived each time from the world and the installed database, no bookkeeping.
 # switch runs at shutdown (the hook's job, after services stop) or
@@ -2143,7 +2144,12 @@ cmd_packages() {
     pkg_db "$bd/lib/apk/db/installed" > "$t/bi"; pkg_db "$view/lib/apk/db/installed" > "$t/vi"
     apk=${GLASSINE_DEPLOY_APK:-/sbin/apk}; [ -x "$apk" ] || apk=''
     [ "$PORC" = 1 ] && echo "glassine-deploy $PORCELAIN_VERSION"
+    # added: not in the base's world and not installed in the base either (a
+    # dependency the base already carries is no news; it stays in the world and
+    # is replayed all the same). The name part of a constraint/tag entry decides.
     awk 'f == 1 { b[$0] = 1; next } !($0 in b)' f=1 "$t/bw" f=2 "$t/vw" | while read -r e; do
+        n=${e%%[=<>~@]*}
+        if [ -n "$n" ] && awk -v n="$n" '$1 == n { f = 1 } END { exit !f }' "$t/bi"; then continue; fi
         if [ "$PORC" = 1 ]; then out type package; out change added; out entry "$e"; emit; else echo "added    $e"; fi
     done
     awk 'f == 1 { v[$0] = 1; next } !($0 in v)' f=1 "$t/vw" f=2 "$t/bw" | while read -r e; do
