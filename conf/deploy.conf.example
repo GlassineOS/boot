@@ -80,9 +80,9 @@ HIBERNATE_RESERVE_MB=512
 HIBERNATE_HOOKS=/etc/glassine/hibernate.d
 
 # System updates (glassine-deploy update, specs/014-base-updates). The channel is
-# <UPDATE_BASE_URL>/channel-<target>-<UPDATE_CHANNEL>/channel.json with channel.json.minisig
+# <UPDATE_BASE_URL>/channel/<target>/<UPDATE_CHANNEL>/channel.json with channel.json.minisig
 # beside it; <target> is /usr/share/glassine/target of the running base. UPDATE_CHANNEL_URL
 # replaces the whole channel.json URL (tests, a mirror). Defaults:
 #UPDATE_CHANNEL=stable
-#UPDATE_BASE_URL=https://github.com/GlassineOS/images/releases/download
+#UPDATE_BASE_URL=https://glassineos.github.io/images
 #UPDATE_CHANNEL_URL=

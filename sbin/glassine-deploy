@@ -156,7 +156,7 @@ USERDATA_DEV='' USERDATA_MNT=/run/glassine/userdata USERDATA_PREFIX=media/glassi
 RUN_DIR=/run/glassine SOFT_RESTART=yes RESTART_LIMIT_S=20 SWITCH_MIN_CAPACITY=30
 SOFT_START=/usr/lib/glassine-boot/soft-start
 KEEP_UPDATES=1 HIBERNATE_RESERVE_MB=512
-UPDATE_CHANNEL_URL='' UPDATE_CHANNEL=stable UPDATE_BASE_URL=https://github.com/GlassineOS/images/releases/download
+UPDATE_CHANNEL_URL='' UPDATE_CHANNEL=stable UPDATE_BASE_URL=https://glassineos.github.io/images
 KMSG=${GLASSINE_DEPLOY_KMSG:-/dev/kmsg}
 BOOTIMG=${GLASSINE_BOOTIMG:-/usr/sbin/glassine-bootimg}
 # shellcheck source=/dev/null
@@ -2431,7 +2431,7 @@ cmd_update() {
     set -- "$_root"/usr/share/glassine/keys/channel/*.pub
     [ -e "$1" ] || ufail 1 no-keys "no channel key in $_root/usr/share/glassine/keys/channel"
     _url=$UPDATE_CHANNEL_URL
-    [ -n "$_url" ] || _url=$UPDATE_BASE_URL/channel-$U_TARGET-$U_CHAN/channel.json
+    [ -n "$_url" ] || _url=$UPDATE_BASE_URL/channel/$U_TARGET/$U_CHAN/channel.json
     mkdir -p "$RUN_DIR" || die "cannot create $RUN_DIR"
     U_TMP=$(mktemp -d "$RUN_DIR/update.XXXXXX") || die "cannot create a temporary directory in $RUN_DIR"
 

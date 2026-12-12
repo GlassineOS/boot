@@ -639,12 +639,12 @@ which mounts nothing read-write before the hibernation step), makes the system:
 `glassine-deploy update` implements [specs/014-base-updates](../specs/014-base-updates/spec.md).
 
 1. **Channel.** `UPDATE_CHANNEL_URL` of `deploy.conf`, else
-   `$UPDATE_BASE_URL/channel-<target>-<UPDATE_CHANNEL>/channel.json` (defaults: the GlassineOS/images
-   releases, channel `stable`); `<target>` is the first line of `/usr/share/glassine/target` of the
+   `$UPDATE_BASE_URL/channel/<target>/<UPDATE_CHANNEL>/channel.json` (defaults: the GlassineOS/images
+   GitHub Pages site, `https://glassineos.github.io/images`, channel `stable`); `<target>` is the first line of `/usr/share/glassine/target` of the
    running base. `channel.json.minisig` beside it is verified with `minisign` against **every**
    `/usr/share/glassine/keys/channel/*.pub` of the running base (one is enough), over the raw bytes,
-   before anything is parsed. The publisher replaces the channel and its signature one after the other,
-   so a fresh `channel.json` can briefly sit beside the old signature: a failed check refetches both
+   before anything is parsed. The publisher commits both files at once, but a cache may serve a fresh
+   `channel.json` beside the old signature for a moment: a failed check refetches both
    files and tries again, up to 2 more times, ~10 s apart, before it refuses (exit 10, reason
    `signature`; `GLASSINE_DEPLOY_UPDATE_SIG_SLEEP` sets the pause for tests). Then: `format` 1, `target` and `channel` equal to the device's, `serial`
    not below `state/update`'s `serial=` (the last accepted; written by the one internal command
