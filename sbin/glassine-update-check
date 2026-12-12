@@ -11,6 +11,9 @@
 # glassine-deploy writes the result to /run/glassine/update-check (docs/deployments.md).
 #   glassine-update-check            the loop (the OpenRC service)
 #   glassine-update-check --once     one pass now, whatever the time, without the network wait
+# A pass that ends 0, 8 (the new base waits for a kernel) or 11 (no updates are published for this
+# device) is a finished check: the next one is due in UPDATE_INTERVAL; any other code is tried again
+# after UPDATE_RETRY.
 set -u
 SETTING=${GLASSINE_UPDATE_SETTING:-/etc/glassine/system-updates}
 DEPLOY=${GLASSINE_DEPLOY:-/usr/sbin/glassine-deploy}
@@ -57,7 +60,10 @@ while :; do
     # due: none yet, its time passed, or the clock went back by more than an interval
     if [ "$last" -le "$now" ] || [ "$last" -gt $((now + INTERVAL)) ]; then
         if net_up; then
-            if pass; then next=$((now + INTERVAL)); else next=$((now + RETRY)); fi
+            pass; rc=$?
+            # 11: nothing is published for this device, 8: the base waits for a kernel; both are
+            # finished checks, not failures to try again soon
+            case $rc in 0|8|11) next=$((now + INTERVAL)) ;; *) next=$((now + RETRY)) ;; esac
             echo "next=$next" > "$LAST.new" && mv "$LAST.new" "$LAST"
         fi
     fi

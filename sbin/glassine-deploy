@@ -33,7 +33,9 @@
 # stream), checks it, receives it and stages it (stage BASE, the replay as today); it never
 # restarts. --check only reports; --auto (the periodic job) waits on a metered network or a
 # low battery; --record also writes RUN_DIR/update-check on --check. Exit 10: a refused
-# download (signature, serial, size, sha256, receive).
+# download (signature, serial, size, sha256, receive). Exit 11: no updates are published
+# for this device (its base has no target marker, or the channel of its target is not
+# published yet): not an error, said in plain words, the detail in the log.
 #
 # status --no-restart leaves out what a restart now would be (restart=,
 # restart_reason=), which reads the loader record: for a caller that needs only
@@ -133,7 +135,8 @@
 # version), then one record per line: tab-separated key=value fields, the
 # first one type=<record>. Keys may be added within a version.
 #
-# Exit codes: 0 done, 1 error, 2 usage, 10 update: a refused download, 3 the state format on the system
+# Exit codes: 0 done, 1 error, 2 usage, 10 update: a refused download, 11 update: no updates are
+# published for this device, 3 the state format on the system
 # partition is newer than this tool (every command refuses; status still
 # prints both versions), 4 hibernated and refused, 5 not enough space,
 # 6 busy, 7 the replay needs a decision, 8 a kernel candidate is set
@@ -2356,7 +2359,10 @@ upd_report() {
         up-to-date) echo "glassine-deploy: up to date ($U_REASON); base $U_NEWEST" ;;
         skipped) echo "glassine-deploy: base $U_NEWEST is not staged: $U_REASON" ;;
         available) echo "glassine-deploy: update available: ${U_CUR:-none} -> $U_NEWEST, $U_PATH ($U_STEPS step(s), $U_BYTES bytes)" ;;
-        waiting) echo "glassine-deploy: update ${U_CUR:-none} -> $U_NEWEST waits: $U_REASON ($U_BYTES bytes to download)" ;;
+        waiting)
+            if [ "$U_REASON" = kernel ]; then echo "glassine-deploy: base $U_NEWEST is received and waits: the current kernel does not cover it; it is staged once a kernel that does has been accepted"
+            else echo "glassine-deploy: update ${U_CUR:-none} -> $U_NEWEST waits: $U_REASON ($U_BYTES bytes to download)"; fi ;;
+        unavailable) echo "glassine-deploy: no updates are published for this device yet" ;;
         staged) echo "glassine-deploy: update ready: base $U_STAGED is staged; restart to update (any restart applies it)" ;;
         esac
     fi
@@ -2368,6 +2374,16 @@ ufail() {
     echo "glassine-deploy: $*" >&2
     upd_report failed "$_ur"
     exit "$U_EXIT"
+}
+
+# uunavail REASON DETAIL: this device has no channel (no target marker in its base, or the channel of
+# its target is not published): record it, say it in plain words, put the detail in the log (syslog
+# where there is one), exit 11. Not an error: the periodic job takes it as a finished check.
+uunavail() {
+    U_EXIT=11 _ur=$1
+    if command -v logger >/dev/null 2>&1; then logger -t glassine-deploy "update: no channel ($1): $2" >/dev/null 2>&1 || :; fi
+    upd_report unavailable "$_ur"
+    exit 11
 }
 
 upd_url_ok() {
@@ -2416,6 +2432,19 @@ upd_wait_reason() {
     return 0
 }
 
+# upd_fetch_chan URL OUT: upd_fetch for the channel file, which tells "nothing published there"
+# (HTTP 404, exit 44) from a failed download (exit 1)
+upd_fetch_chan() {
+    if command -v curl >/dev/null; then
+        _fc=$(curl -sSL --connect-timeout 30 --speed-limit 1024 --speed-time 60 -o "$2" -w '%{http_code}' "$1" 2>/dev/null) || return 1
+        case "$_fc" in 200) return 0 ;; 404) return 44 ;; *) return 1 ;; esac
+    else
+        _fe=$(wget -S -q -O "$2" "$1" 2>&1 </dev/null) && return 0
+        case "$_fe" in *"HTTP/"*" 404"*) return 44 ;; esac
+        return 1
+    fi
+}
+
 upd_chain_line() { sed -n "$(($1 + 1))p" "$U_TMP/chain"; }
 
 # upd_local: name and received UUID of every base on the system partition
@@ -2456,11 +2485,13 @@ cmd_update() {
         exec 8>>"$RUN_DIR/update.lock" || die "cannot open $RUN_DIR/update.lock"
         flock -n 8 || fail 6 "busy: another update is running"
     fi
+    _root=${GLASSINE_DEPLOY_ROOT:-/}; _root=${_root%/}
+    # first, before the tools: a base from before the target marker has no channel to ask, and
+    # says so in plain words whatever else it lacks
+    U_TARGET=$(head -n 1 "$_root/usr/share/glassine/target" 2>/dev/null | tr -d ' \t\r')
+    valid_name "$U_TARGET" || { U_TARGET=''; uunavail no-target "no usable $_root/usr/share/glassine/target in the running base (a base built before the target marker)"; }
     for _t in jq minisign btrfs; do command -v "$_t" >/dev/null || ufail 1 "no-$_t" "update needs $_t"; done
     command -v curl >/dev/null || command -v wget >/dev/null || ufail 1 no-downloader "update needs curl or wget"
-    _root=${GLASSINE_DEPLOY_ROOT:-/}; _root=${_root%/}
-    U_TARGET=$(head -n 1 "$_root/usr/share/glassine/target" 2>/dev/null | tr -d ' \t\r')
-    valid_name "$U_TARGET" || ufail 1 no-target "no usable $_root/usr/share/glassine/target in the running base"
     U_CHAN=$UPDATE_CHANNEL
     valid_name "$U_CHAN" || ufail 1 config "UPDATE_CHANNEL is not a name"
     set -- "$_root"/usr/share/glassine/keys/channel/*.pub
@@ -2475,7 +2506,9 @@ cmd_update() {
     # the old signature: a failed check refetches both and tries again (2 more times, 10 s apart)
     _try=0
     while :; do
-        { upd_fetch "$_url" "$U_TMP/channel.json" && upd_fetch "$_url.minisig" "$U_TMP/channel.json.minisig"; } ||
+        upd_fetch_chan "$_url" "$U_TMP/channel.json"; _rc=$?
+        [ "$_rc" != 44 ] || uunavail no-channel "no channel at $_url (HTTP 404): nothing is published for target $U_TARGET, channel $U_CHAN"
+        { [ "$_rc" = 0 ] && upd_fetch "$_url.minisig" "$U_TMP/channel.json.minisig"; } ||
             ufail 1 network "cannot download the channel from $_url"
         _v=0
         for _k in "$@"; do
@@ -2660,7 +2693,11 @@ EOF
         sys_release
         [ -n "$_stage" ] || ufail 1 internal "the newest base vanished"
     fi
-    "$SELF" stage "$_stage" --yes </dev/null || { _rc=$?; ufail "$_rc" stage "staging $_stage failed (exit $_rc); nothing staged"; }
+    "$SELF" stage "$_stage" --yes </dev/null; _rc=$?
+    # the kernel doesn't cover the new base (or a kernel trial is running): the base stays received,
+    # nothing is staged, and a later run stages it once the kernel that covers it was accepted (spec 014 scenario 9)
+    if [ "$_rc" = 8 ]; then U_EXIT=8; upd_report waiting kernel; exit 8; fi
+    [ "$_rc" = 0 ] || ufail "$_rc" stage "staging $_stage failed (exit $_rc); nothing staged"
     U_STAGED=$_stage
     upd_report staged
 }

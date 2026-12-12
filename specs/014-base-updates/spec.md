@@ -1,7 +1,7 @@
 # Feature Specification: System updates on the device
 
 **Feature branch:** `spec-base-updates`
-**Created:** 2026-12-11 · **Status:** spec, approved 2026-12-11 (key on GitHub, default automatic, any restart applies); nothing built
+**Created:** 2026-12-11 · **Status:** spec, approved 2026-12-11 (key on GitHub, default automatic, any restart applies); built for the generic PC and the Note Air (kernel sets in the channel: not yet)
 **Builds on:** [001-deployments](../001-deployments/spec.md),
 [004-kernel-records](../004-kernel-records/spec.md),
 [013-soft-restart](../013-soft-restart/spec.md) · **Interfaces:**
@@ -108,7 +108,24 @@ A channel entry may name the kernel set its base was tested with. A device that 
 kernel updates through its hand-off (004) receives the set (modules stream, and the
 boot parts where the target has them) and installs it as a trial through the hand-off.
 A device whose kernel doesn't cover what the new base needs (feature table, exit 8)
-stages the base only once that kernel has been accepted.
+stages the base only once that kernel has been accepted: the base is received, nothing is
+staged, the result is `waiting` (reason `kernel`), and the next run stages it without
+downloading again once a kernel that covers it has been accepted (a trial through the
+hand-off, 004). Until the channel carries kernel sets, a device gets a new kernel by the
+way it gets one today.
+
+### Scenario 10 – No updates are published for this device (P1)
+
+**Given** a device whose base carries no target marker (it was built before the marker
+existed), or whose target has no channel published (the server answers 404),
+**When** the update check runs, from the job, Settings or the command line,
+**Then** it says "No updates are published for this device yet", ends with its own exit
+code (11, not an error code), writes the result `unavailable` for Settings, and changes
+nothing; the file or URL it looked for is in the log, not in the words. The periodic job
+treats it as a finished check and asks again after the usual interval. A device on such a
+base joins the channel by receiving one base that carries the marker and the channel key
+(a manual `receive` and `stage` of the first published base, once); from then on it updates
+by itself.
 
 ## Requirements
 
@@ -147,8 +164,10 @@ stages the base only once that kernel has been accepted.
   channel and reports the update path (bases, total size, full or deltas) and writes
   nothing; without it, it downloads, verifies, receives and stages. Exit codes as the
   other commands: 0 staged or up to date (said which), 1 error, 5 not enough room, 6
-  busy, 7 the replay needs a decision, 8 the kernel doesn't cover the new base; and one
-  new code, 10, a refused download (signature, serial, size, sha256 or `receive`).
+  busy, 7 the replay needs a decision, 8 the kernel doesn't cover the new base; and two
+  new codes, 10, a refused download (signature, serial, size, sha256 or `receive`), and 11, no
+  updates are published for this device (no target marker in the base, or no channel for its
+  target): not an error, said in plain words (scenario 10).
 - **FR-011** Verification before use: the channel's signature with the channel key in
   the running base; its `serial` not lower than the last accepted (kept in the
   deployment state); each stream's size and sha256 against the channel before
