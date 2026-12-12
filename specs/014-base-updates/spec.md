@@ -146,7 +146,11 @@ by itself.
 - **FR-004** Only the channel is signed. Every stream is bound to it by its sha256.
 - **FR-005** The publisher adds a base only after the same tests that gate a published
   PC release today (the base boots as a deployment in QEMU; for a device target, its
-  own gate). A delta is made against the previous entry's base exactly (its received
+  own gate: the Note Air's base can't boot in QEMU whole, its kernel, panel and radios are
+  the device's, so it is published after its own build and validation, the QEMU boot test of
+  the shared stages and the first-start test with the Note Air's device facts all passed in
+  the same run, and the publication is approved by a person who has tried the base on the
+  device). A delta is made against the previous entry's base exactly (its received
   UUID), so the publisher first obtains that base from its published full stream or its
   chain, never from a rebuild.
 - **FR-006** Streams are published as assets of GitHub Releases of GlassineOS/images
