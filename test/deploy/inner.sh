@@ -470,13 +470,15 @@ PB=$W/sysmnt/bases/pb; PV=$W/pview
 mkdir -p $PB/etc/apk $PB/lib/apk/db $PV/etc/apk $PV/lib/apk/db $U/deployments/pk
 echo base=pb > $U/deployments/pk/meta
 printf 'alpine-base sway\nfirefox\n' > $PB/etc/apk/world
-printf 'alpine-base\nsway\nretroarch\nvim>=9.1\n' > $PV/etc/apk/world
-printf 'P:sway\nV:1.10-r0\nA:aarch64\n\nP:musl\nV:1.2.5-r10\n\nP:mesa\nV:25.1.9-r106\n\nP:firefox\nV:142.0-r0\n\n' > $PB/lib/apk/db/installed
-printf 'P:sway\nV:1.10-r0\n\nP:musl\nV:1.2.5-r11\n\nP:mesa\nV:25.1.9-r100\n\nP:retroarch\nV:1.21-r0\n\n' > $PV/lib/apk/db/installed
+printf 'alpine-base\nsway\nretroarch\nvim>=9.1\nmusl>=1.2\nmesa@edge\nlibfoo=2.0\n' > $PV/etc/apk/world
+printf 'P:sway\nV:1.10-r0\nA:aarch64\n\nP:musl\nV:1.2.5-r10\n\nP:mesa\nV:25.1.9-r106\n\nP:firefox\nV:142.0-r0\n\nP:libfoo\nV:2.0-r0\n\n' > $PB/lib/apk/db/installed
+printf 'P:sway\nV:1.10-r0\n\nP:musl\nV:1.2.5-r11\n\nP:mesa\nV:25.1.9-r100\n\nP:retroarch\nV:1.21-r0\n\nP:libfoo\nV:2.0-r0\n\n' > $PV/lib/apk/db/installed
 printf '#!/bin/sh\n[ "$1" = version ] || exit 1\ncase "$3:$4" in 1.2.5-r11:1.2.5-r10) echo ">" ;; 25.1.9-r100:25.1.9-r106) echo "<" ;; *) echo "=" ;; esac\n' > $W/apkstub; chmod +x $W/apkstub
 echo pk > $W/run/booted
 pk() { GLASSINE_DEPLOY_ROOT=$PV GLASSINE_DEPLOY_APK=$W/apkstub $G packages pk --porcelain; }
 ok "packages: header, added world entries (constraints kept)" "pk > $W/pk && head -n 1 $W/pk | grep -qx 'glassine-deploy 1' && grep -qx 'type=package	change=added	entry=retroarch' $W/pk && grep -qx 'type=package	change=added	entry=vim>=9.1' $W/pk"
+ok "packages: a world entry the base has installed (dependency; constraint or tag) is not added" "! grep -q 'entry=musl' $W/pk && ! grep -q 'entry=mesa' $W/pk && ! grep -q 'entry=libfoo' $W/pk && [ \$(grep -c 'change=added' $W/pk) = 2 ]"
+ok "packages: human output lists no installed-in-base entry as added" "GLASSINE_DEPLOY_ROOT=$PV GLASSINE_DEPLOY_APK=$W/apkstub $G packages pk | grep -c '^added' | grep -qx 2"
 ok "packages: removed world entries" "grep -qx 'type=package	change=removed	entry=firefox' $W/pk && [ \$(grep -c 'change=removed' $W/pk) = 1 ]"
 ok "packages: raised and lowered versions" "grep -qx 'type=package	change=raised	name=musl	version=1.2.5-r11	base_version=1.2.5-r10' $W/pk && grep -qx 'type=package	change=lowered	name=mesa	version=25.1.9-r100	base_version=25.1.9-r106' $W/pk"
 ok "packages: unchanged and new packages are not version records" "! grep -q 'name=sway' $W/pk && ! grep -q 'name=retroarch' $W/pk"
