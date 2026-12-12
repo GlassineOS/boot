@@ -197,6 +197,44 @@ die() { echo "glassine-deploy: $*" >&2; exit 1; }
 fail() { _c=$1; shift; echo "glassine-deploy: $*" >&2; exit "$_c"; }
 usage() { sed -n 's/^#   //p' "$0" >&2; exit 2; }
 
+# priv_dir PREFIX: a new empty directory, mode 0700, made by mktemp in $RUN_DIR (a
+# root-only directory), never in /tmp or under an inherited $TMPDIR: all the
+# root work's scratch files live in one. Prints its path.
+priv_dir() {
+    mkdir -p "$RUN_DIR" || return 1
+    if [ "$(id -u)" = 0 ] && [ "$(stat -c %u "$RUN_DIR" 2>/dev/null)" != 0 ]; then
+        echo "glassine-deploy: $RUN_DIR is not owned by root" >&2; return 1
+    fi
+    ( umask 077; TMPDIR=$RUN_DIR mktemp -d "$RUN_DIR/$1.XXXXXX" )
+}
+
+# pkg_entry_ok ENTRY: ENTRY is a plain apk package name with an optional version
+# constraint or repository tag (name, name=1.2-r0, name>=1, name~1.2, name@edge,
+# !name): no option (a leading -), no path, no space or other shell/apk syntax.
+pkg_entry_ok() {
+    _pe=${1#!}
+    case $_pe in
+        ''|-*|*[!A-Za-z0-9._+@=\<\>~-]*) return 1 ;;
+    esac
+    return 0
+}
+
+# replay_list CMD FILE: replay_apk CMD -- every line of FILE (the package entries),
+# each one a single argument; one that is not a plain entry stops the replay (7)
+# and runs nothing. The file's content is never word-split into the command line.
+replay_list() {
+    _rl_c=$1 _rl_f=$2
+    [ -s "$_rl_f" ] || return 0
+    set --
+    while IFS= read -r _rl_e || [ -n "$_rl_e" ]; do
+        [ -n "$_rl_e" ] || continue
+        pkg_entry_ok "$_rl_e" || fail 7 "refusing the package entry '$_rl_e' (not a plain package name or constraint); nothing staged. --no-replay stages the bare base"
+        set -- "$@" "$_rl_e"
+    done < "$_rl_f"
+    [ $# -gt 0 ] || return 0
+    replay_apk "$_rl_c" -- "$@"
+}
+
 # is_mounted DIR: busybox mountpoint, or the test hook (a plain directory)
 is_mounted() {
     [ -n "${GLASSINE_DEPLOY_FAKE_MOUNTS:-}" ] && { [ -d "$1" ]; return; }
@@ -430,7 +468,7 @@ state_open_rw() {
         MOUNTED_HERE=$SYSTEM_MNT
     fi
     S="$SYSTEM_MNT/state"
-    : >>"$S/.lock" 2>/dev/null || die "$S is not writable"
+    gs_lock_init "$S" || die "$S is not writable"
     gs_lock "$S" || fail 6 "busy: another glassine-deploy (or a switch) holds $S/.lock"
     # a switch holds the lock while its marker exists; with the lock ours, a
     # marker is a killed switch's (its layer is redone by the next switch)
@@ -798,7 +836,7 @@ cmd_publish() {
     require_migrated
     _pd=$SYS_DIR
     # the state lock while the list is read and written, when it can be taken here
-    if : >>"$_pd/state/.lock" 2>/dev/null; then
+    if gs_lock_init "$_pd/state"; then
         _pn=0
         exec 9>>"$_pd/state/.lock"
         until flock -n 9; do
@@ -1133,8 +1171,7 @@ do_replay() {
     [ "$NOREPLAY" = 1 ] && { echo "glassine-deploy: no replay: your packages stay out of this deployment"; return 0; }
     vapk=${GLASSINE_DEPLOY_APK:-/sbin/apk}
     [ -x "$vapk" ] || die "the replay needs apk ($vapk); --no-replay stages without your packages"
-    t=${TMPDIR:-/tmp}/glassine-replay.$$
-    mkdir -p "$t" || die "cannot create $t"
+    t=$(priv_dir replay-tmp) || die "cannot create a private temporary directory in $RUN_DIR"
     REPLAY_TMP=$t
     ob=$(gs_kv "$UD/deployments/$cur/meta" base)
     [ -n "$ob" ] && [ -d "$SYSTEM_MNT/bases/$ob" ] || die "deployment $cur: base ${ob:-?} is missing"
@@ -1232,14 +1269,11 @@ do_replay() {
             mount --bind /etc/resolv.conf "$M/etc/resolv.conf" && REPLAY_BINDS="/etc/resolv.conf $REPLAY_BINDS" || die "cannot bind resolv.conf"
         fi
         replay_apk update || echo "glassine-deploy: no fresh package lists, going on with the cached ones"
-        # shellcheck disable=SC2046  # one package per word
-        [ ! -s "$t/del" ] || replay_apk del $(cat "$t/del") ||
+        replay_list del "$t/del" ||
             fail 7 "removing your removed packages failed; nothing staged. --no-replay stages the bare base"
-        # shellcheck disable=SC2046
-        [ ! -s "$t/add" ] || replay_apk add $(cat "$t/add") ||
+        replay_list add "$t/add" ||
             fail 7 "your added packages do not install on base $base; nothing staged. --without NAME leaves one out, --no-replay stages the bare base"
-        # shellcheck disable=SC2046
-        [ ! -s "$t/up" ] || replay_apk upgrade $(cat "$t/up") ||
+        replay_list upgrade "$t/up" ||
             fail 7 "your upgraded packages do not upgrade on base $base; nothing staged. --no-replay stages the bare base"
         pkg_db "$M/lib/apk/db/installed" > "$t/ri"
         replay_umount
@@ -2100,8 +2134,8 @@ cmd_packages() {
             die "cannot open deployment $id read-only"
         view=$TMP_VIEW
     fi
-    t=${TMPDIR:-/tmp}/glassine-pkg.$$
-    mkdir -p "$t" || die "cannot create $t"
+    t=$(priv_dir pkg-tmp) || die "cannot create a private temporary directory in $RUN_DIR"
+    REPLAY_TMP=$t
     pkg_world "$bd/etc/apk/world" > "$t/bw"; pkg_world "$view/etc/apk/world" > "$t/vw"
     pkg_db "$bd/lib/apk/db/installed" > "$t/bi"; pkg_db "$view/lib/apk/db/installed" > "$t/vi"
     apk=${GLASSINE_DEPLOY_APK:-/sbin/apk}; [ -x "$apk" ] || apk=''
@@ -2124,7 +2158,7 @@ cmd_packages() {
             printf '%-8s %s %s (base %s)\n' "$c" "$n" "$v" "$bv"
         fi
     done
-    rm -rf "$t"
+    rm -rf "$t"; REPLAY_TMP=''
 }
 
 cmd_accept() {
@@ -2272,7 +2306,7 @@ cmd_init() {
     d=$(cd "$d" && pwd -P) || die "cannot open $ARG"
     pool_mount "$d"
     [ -z "$(ls -A "$d" 2>/dev/null)" ] || die "$d is not empty; init lays out an empty pool only"
-    mkdir "$d/bases" "$d/modules" "$d/state" && : > "$d/state/.lock" || die "cannot write $d"
+    mkdir "$d/bases" "$d/modules" "$d/state" && gs_lock_init "$d/state" || die "cannot write $d"
     gs_lock "$d/state" || fail 6 "busy: $d/state/.lock is held"
     printf 'current=\nprevious=\ncandidate=\ntries=0\nstaged=\nfailed=\n' | gs_write "$d/state/deploy" &&
         printf 'current=\nprevious=\n' | gs_write "$d/state/kernel" || die "cannot write $d/state"
@@ -2418,6 +2452,7 @@ cmd_update() {
         # one update at a time: its own lock, so a long download never holds the state lock
         # that the shutdown switch and every other writer need
         mkdir -p "$RUN_DIR" || die "cannot create $RUN_DIR"
+        ( umask 077; : >> "$RUN_DIR/update.lock" ) && chmod 600 "$RUN_DIR/update.lock" || die "cannot create $RUN_DIR/update.lock"
         exec 8>>"$RUN_DIR/update.lock" || die "cannot open $RUN_DIR/update.lock"
         flock -n 8 || fail 6 "busy: another update is running"
     fi

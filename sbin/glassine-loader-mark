@@ -103,7 +103,7 @@
 # The write holds the system partition's state lock ($SYSTEM_MNT/state/.lock),
 # the one glassine-bootimg holds for its own record writes, so the two never
 # write the same slot at once. Busy: tried again for up to LOCK_WAIT seconds
-# (healthy: ACCEPT_BUSY_S of deploy.conf, default 600; shutdown: 10).
+# (healthy: ACCEPT_BUSY_S of deploy.conf, default 86400, a day; shutdown: 10).
 #
 # What this start did, in RUN_DIR (deploy.conf, default /run/glassine):
 #   loader-marked     the healthy mark was written in this start (by this tool)
@@ -137,7 +137,7 @@ set -u
 CONF=${GLASSINE_DEPLOY_CONF:-/etc/glassine/deploy.conf}
 BOARD=${GLASSINE_BI_BOARD:-/etc/glassine-bootimg/board.conf}
 GBLIB=${GLASSINE_BI_LIB:-/usr/lib/glassine-boot}
-RUN_DIR=/run/glassine SYSTEM_MNT=/run/glassine/system ACCEPT_BUSY_S=600
+RUN_DIR=/run/glassine SYSTEM_MNT=/run/glassine/system ACCEPT_BUSY_S=86400
 LOADER_DIR=${GLASSINE_LOADER_DIR:-/usr/share/glassine/loader}
 # the first loader release that takes request=other:NAME (GlassineOS/loader 0.5.5)
 OTHER_MIN='0 5 5'
@@ -280,6 +280,8 @@ fi
 
 if [ "${GLASSINE_LOADER_MARK_LOCKED:-}" != 1 ]; then
     [ -d "$SYS/state" ] || { say "the system partition's state is not at $SYS: nothing written"; exit 1; }
+    # shellcheck source=../lib/glassine-state.sh
+    . "$GBLIB/glassine-state.sh" && gs_lock_init "$SYS/state" || { say "cannot make $SYS/state/.lock (0600): nothing written"; exit 1; }
     exec 9>>"$SYS/state/.lock" || { say "cannot open $SYS/state/.lock: nothing written"; exit 1; }
     n=0
     until flock -n 9; do
