@@ -582,7 +582,8 @@ ok "remove: an unknown id: exit 1; a bad id: exit 2" "$G remove zz --yes 2>/dev/
 ok "remove: the previous one without --yes, no terminal: asks, names the lost rollback, nothing removed" "$G remove c </dev/null 2>$W/err; [ \$? = 1 ] && grep -q 'Rollback to c is lost' $W/err && [ -e $U/deployments/c/meta ] && cmp -s $D $W/before"
 printf 'S1SUSPEND\000' | dd of=$U/swap/hibernate bs=1 seek=4086 conv=notrunc 2>/dev/null
 ok "remove: hibernated: exit 4, nothing removed" "$G remove c --yes </dev/null 2>/dev/null; [ \$? = 4 ] && [ -e $U/deployments/c/meta ] && cmp -s $D $W/before"
-ok "unstage: hibernated: exit 4, still staged, no declined" "$G unstage --yes </dev/null 2>/dev/null; [ \$? = 4 ] && cmp -s $D $W/before && [ -z \"\$(gs_kv $W/sysmnt/state/update declined)\" ]"
+dec0=$(gs_kv $W/sysmnt/state/update declined)
+ok "unstage: hibernated: exit 4, still staged, declined unchanged" "$G unstage --yes </dev/null 2>/dev/null; [ \$? = 4 ] && cmp -s $D $W/before && [ \"\$(gs_kv $W/sysmnt/state/update declined)\" = \"$dec0\" ]"
 gs_invalidate_file $U/swap/hibernate
 ok "unstage: the staged deployment: staged= cleared, layers gone, declined = its base, the rest of the state kept" "$G unstage --yes >$W/out 2>&1 && [ -z \"\$(gs_kv \$D staged)\" ] && [ ! -e $U/deployments/$R2 ] && [ \"\$(gs_kv $W/sysmnt/state/update declined)\" = gb ] && [ \"\$(gs_kv \$D current)\" = n ] && [ \"\$(gs_kv \$D previous)\" = c ]"
 ok "unstage: nothing staged: exit 0, says so, declined unchanged" "$G unstage --yes >$W/out 2>&1 && grep -q 'nothing staged' $W/out && [ \"\$(gs_kv $W/sysmnt/state/update declined)\" = gb ]"
@@ -595,7 +596,7 @@ mkdir -p $W/sysmnt/bases/gb/etc; echo 'root:x:0:0:root:/root:/bin/sh' > $W/sysmn
 dd if=/dev/zero of=$U/deployments/n/build/blob bs=1k count=8192 2>/dev/null
 mkdir -p $W/shimdf; printf '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\necho "ud 100000 80000 20000 80%% /x"\n' > $W/shimdf/df; chmod +x $W/shimdf/df
 gs_update $D candidate= tries=0 staged=; rm -rf $U/deployments/s $U/deployments/$R2; cp $D $W/before; ls $U/deployments > $W/dbefore
-ok "stage: less free space than the replay needs: exit 5, said with both numbers, nothing staged" "PATH=$W/shimdf:\$PATH GLASSINE_DEPLOY_APK=$W/apkstub $G stage gb --yes </dev/null 2>$W/err; [ \$? = 5 ] && grep -q 'KiB needed, 20000 KiB free; nothing staged' $W/err && cmp -s $D $W/before && ls $U/deployments | cmp -s - $W/dbefore"
+ok "stage: less free space than the replay needs: exit 5, said with both numbers, nothing staged" "PATH=$W/shimdf:\$PATH GLASSINE_DEPLOY_APK=$W/apkstub $G stage gb --yes </dev/null 2>$W/err; [ \$? = 5 ] && grep -q 'KiB needed, 20000 KiB free, [0-9]* KiB missing; nothing staged' $W/err && cmp -s $D $W/before && ls $U/deployments | cmp -s - $W/dbefore"
 ok "stage --no-replay: no space check" "PATH=$W/shimdf:\$PATH $G stage gb --no-replay --yes </dev/null >/dev/null 2>&1 && [ -n \"\$(gs_kv \$D staged)\" ]"
 # the current kernel covers the base: stage and reset refuse with exit 8 (nothing staged)
 mkdir -p $W/sysmnt/modules/7.0.0 $W/sysmnt/bases/gb/usr/share/glassine

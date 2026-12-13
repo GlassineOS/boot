@@ -94,7 +94,7 @@ that is interrupted leaves no base behind.
 
 The system partition or userdata lacks the room for the update path: the device first
 frees what the clean-up rules allow (unused bases, old kept deployments; deployments.md
-"Room"), then retries; if it still lacks room, it reports how much is missing and stages
+"Room") and what [015](../015-update-room/spec.md) lets an update give up, then retries; if it still lacks room, it reports how much is missing and stages
 nothing.
 
 ### Scenario 8 – Rollback after an update (P1)
@@ -180,7 +180,8 @@ by itself.
   not its name (images artifacts.md: base ids are opaque).
 - **FR-013** Downloads go to userdata (a directory under the deployment state), resumable
   by HTTP range. A metered network or a battery below 30 % and not charging: the check
-  runs, the download waits, unless the person starts it.
+  runs, the download waits, unless the person starts it. The added packages a staging
+  would download count as one.
 - **FR-014** Steps are received in order, each verified first. A step that fails leaves
   the bases received before it (they are valid bases) and stages nothing.
 - **FR-015** Staging is `stage BASE` with the person's packages replayed, as today. A
@@ -203,7 +204,9 @@ by itself.
   A person who doesn't want the update drops the staged one in Settings first.
 - **FR-022** Settings shows the current base and its date, the result of the last check,
   the update path and its size, a button to check now, and the staged update with
-  "Restart to update" and a way to drop it ("Don't install"); the automatic job then leaves that update alone.
+  "Restart to update" and a way to drop it ("Don't install"); the automatic job then leaves that update alone. So it does after
+  the person went back to the previous deployment (`rollback`): the update gone back from
+  is only installed again when a person asks for it.
 
 ### Keys
 

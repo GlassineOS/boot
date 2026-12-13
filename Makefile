@@ -7,7 +7,7 @@ SYSCONFDIR ?= /etc
 CC ?= cc
 CFLAGS ?= -Os -Wall
 
-all: glassine-reboot glassine-slot
+all: glassine-reboot glassine-slot glassine-layer
 
 glassine-reboot: src/glassine-reboot.c
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
@@ -15,11 +15,14 @@ glassine-reboot: src/glassine-reboot.c
 glassine-slot: src/glassine-slot.c
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
 
+glassine-layer: src/glassine-layer.c
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
+
 initramfs: initramfs.cpio.gz
 initramfs.cpio.gz: initramfs/init initramfs/soft build-initramfs.sh lib/glassine-state.sh lib/glassine-root.sh lib/glassine-watchdog.sh
 	sh build-initramfs.sh $@
 
-install: glassine-reboot glassine-slot
+install: glassine-reboot glassine-slot glassine-layer
 	install -Dm755 sbin/glassine-bootimg $(DESTDIR)$(PREFIX)/sbin/glassine-bootimg
 	install -Dm755 sbin/glassine-deploy $(DESTDIR)$(PREFIX)/sbin/glassine-deploy
 	install -Dm644 conf/migrate.d/glassine-deploy.list $(DESTDIR)$(PREFIX)/share/glassine/migrate.d/glassine-deploy.list
@@ -90,6 +93,6 @@ check:
 	sh test/openrc/test.sh
 
 clean:
-	rm -f glassine-reboot glassine-slot initramfs.cpio.gz
+	rm -f glassine-reboot glassine-slot glassine-layer initramfs.cpio.gz
 
 .PHONY: all initramfs install check clean

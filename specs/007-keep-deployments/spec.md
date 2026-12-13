@@ -48,7 +48,8 @@ oldest goes at the next accept.
 than the next update needs,
 **When** a deployment is accepted, staged or switched,
 **Then** the oldest earlier deployments beyond previous are removed until the room is
-there again, each removal logged with why, and previous is never removed for room.
+there again, each removal logged with why. The previous one is not among them: only an
+update that has no other room takes it ([015](../015-update-room/spec.md) FR-010).
 **And given** that removing every earlier deployment beyond previous still isn't enough,
 **then** they all stay, and the command goes on as it does today (a stage or switch
 that lacks space stops with exit 5 and removes nothing).
@@ -72,8 +73,8 @@ more needs a larger system partition.
 ### Edge cases
 
 - A description without the key: one update is kept (the safe value for a small device).
-- Keep updates 0 is not a value: previous is always kept, it is the way back after a
-  bad update.
+- Keep updates 0 is not a value: the clean-up always keeps previous, it is the way back
+  after a bad update.
 - A deployment that was never current (a staged one replaced by another, a failed one
   older than the last failed) is not an earlier deployment: it goes as today (002).
 - Deployments made before this feature have no record of when they were current: their
