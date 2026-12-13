@@ -95,7 +95,12 @@
 # removes nothing for room). Every other deployment goes. A removal is moved
 # out of deployments/ first and then deleted, so a cut one never shows as a
 # deployment and the next clean-up finishes it. stage checks the free space on
-# userdata for the replay first (exit 5, nothing staged). pin ID and unpin ID
+# userdata for the replay first (exit 5, nothing staged). The replay (spec 015)
+# installs in steps, deletes each step's downloads and stores the files current's
+# build layer has too once (hard links, glassine-layer); short of room it deletes
+# the package files earlier replays left, then the previous deployment (not a
+# pinned one, only once current has been in use for 3 days, only when that makes
+# the room). pin ID and unpin ID
 # set and clear pinned=1 in a deployment's meta: a pinned one is never removed
 # by itself.
 # packages lists how a deployment's packages differ from its base's (current
@@ -195,6 +200,12 @@ GC_BASE_KEEP=''
 UPDATE_ROOM_K=${GLASSINE_DEPLOY_UPDATE_ROOM_K:-81920}
 # seconds between the signature retries (a hook for the tests)
 UPDATE_SIG_RETRY_SLEEP=${GLASSINE_DEPLOY_UPDATE_SIG_SLEEP:-10}
+# the packages of a replay go in in steps of about this much, KiB (015 FR-002; 0: all
+# at once); the tool for the layers' files; how long a deployment has to have been
+# current before the one before it may go for room, seconds (015 FR-010: 3 days)
+STEP_K=${GLASSINE_DEPLOY_STEP_K:-98304}
+LAYER=${GLASSINE_DEPLOY_LAYER:-/usr/lib/glassine-boot/glassine-layer}
+PREV_KEEP_S=${GLASSINE_DEPLOY_PREV_KEEP_S:-259200}
 REPLAY_MNT='' REPLAY_BINDS='' REPLAY_RESOLV='' REPLAY_TMP='' NEW_ETC=''
 
 die() { echo "glassine-deploy: $*" >&2; exit 1; }
@@ -223,11 +234,11 @@ pkg_entry_ok() {
     return 0
 }
 
-# replay_list CMD FILE: replay_apk CMD -- every line of FILE (the package entries),
+# replay_list CMD FILE [OPTION]: replay_apk CMD -- every line of FILE (the package entries),
 # each one a single argument; one that is not a plain entry stops the replay (7)
 # and runs nothing. The file's content is never word-split into the command line.
 replay_list() {
-    _rl_c=$1 _rl_f=$2
+    _rl_c=$1 _rl_f=$2 _rl_o=${3:-}
     [ -s "$_rl_f" ] || return 0
     set --
     while IFS= read -r _rl_e || [ -n "$_rl_e" ]; do
@@ -236,7 +247,8 @@ replay_list() {
         set -- "$@" "$_rl_e"
     done < "$_rl_f"
     [ $# -gt 0 ] || return 0
-    replay_apk "$_rl_c" -- "$@"
+    # shellcheck disable=SC2086  # one option, or none
+    replay_apk "$_rl_c" $_rl_o -- "$@"
 }
 
 # is_mounted DIR: busybox mountpoint, or the test hook (a plain directory)
@@ -258,7 +270,7 @@ replay_umount() {
     REPLAY_BINDS=''
     [ -z "$REPLAY_RESOLV" ] || rm -f "$REPLAY_MNT/etc/resolv.conf"
     REPLAY_RESOLV=''
-    umount "$REPLAY_MNT" && rmdir "$REPLAY_MNT" || echo "glassine-deploy: cannot unmount $REPLAY_MNT" >&2
+    umount "$REPLAY_MNT" && rmdir "$REPLAY_MNT" || { echo "glassine-deploy: cannot unmount $REPLAY_MNT" >&2; REPLAY_MNT=''; return 1; }
     REPLAY_MNT=''
 }
 
@@ -586,14 +598,154 @@ free_k() {
     echo "$_fk"
 }
 
+# layer_ok: the tool for the layers' files runs here
+layer_ok() { [ -n "$LAYER" ] && [ -x "$LAYER" ]; }
+
+# own_k DIR: the KiB that deleting DIR frees (a file shared with another
+# deployment frees nothing)
+own_k() {
+    _ok=''
+    if layer_ok; then _ok=$("$LAYER" usage "$1" 2>/dev/null | sed -n 's/.* own=\([0-9]*\)$/\1/p'); fi
+    [ -n "$_ok" ] || _ok=$(du -sk "$1" 2>/dev/null | awk '{ print $1 + 0 }')
+    echo "${_ok:-0}"
+}
+
+# dep_db DEPDIR: the installed database a deployment's own layers hold (none: the
+# base's is its database, no package of its own)
+dep_db() {
+    for _dd in "$1/switch" "$1/build"; do
+        [ -f "$_dd/lib/apk/db/installed" ] && { echo "$_dd/lib/apk/db/installed"; return 0; }
+        [ -f "$_dd/usr/lib/apk/db/installed" ] && { echo "$_dd/usr/lib/apk/db/installed"; return 0; }
+    done
+    return 0
+}
+
+# own_pkgs DEPDIR: the packages of a deployment that its base doesn't have in that
+# version: the sum of their downloads, and the largest one's download and files
+# together, both in bytes
+own_pkgs() {
+    _op_b=$SYSTEM_MNT/bases/$(gs_kv "$1/meta" base)
+    [ -d "$_op_b" ] || _op_b=${SYS_DIR:-$SYSTEM_MNT}/bases/$(gs_kv "$1/meta" base)
+    _op_d=$(dep_db "$1")
+    [ -n "$_op_d" ] || { echo 0 0; return 0; }
+    _op_o=$_op_b/lib/apk/db/installed; [ -f "$_op_o" ] || _op_o=/dev/null
+    awk -F: 'function rec() { if (p != "") { k = p " " v; if (base) b[k] = 1; else if (!(k in b)) { t += s; if (s + i > m) m = s + i } } p = ""; s = i = 0 }
+        FNR == 1 { rec(); base = (FILENAME == ARGV[1]) }
+        $0 == "" { rec() }
+        /^P:/ { p = $2 } /^V:/ { v = $2 } /^S:/ { s = $2 + 0 } /^I:/ { i = $2 + 0 }
+        END { rec(); printf "%.0f %.0f\n", t, m }' "$_op_o" "$_op_d"
+}
+
 # replay_need_k ID: the room on userdata a replay from deployment ID is likely to
-# need, KiB: what the user's packages take in it (its build layer and the package
-# directories of its switch layer), a quarter more for the downloads, and 16 MiB
+# need, KiB (015 FR-006). What its build layer holds is shared with the new one, so
+# it counts nothing; what counts: the packages changed since (its switch layer, a
+# quarter more for the downloads), one step of the replay (the largest package with
+# its download when that is more), and 32 MiB. Without the tool for the layers
+# nothing is shared: all of it, a quarter more, and 16 MiB.
 replay_need_k() {
     _rn_d=$UD/deployments/$1
-    _rn_k=$(du -sk "$_rn_d/build" "$_rn_d/switch/usr" "$_rn_d/switch/lib" "$_rn_d/switch/bin" "$_rn_d/switch/sbin" "$_rn_d/switch/opt" 2>/dev/null |
+    _rn_s=$(du -sk "$_rn_d/switch/usr" "$_rn_d/switch/lib" "$_rn_d/switch/bin" "$_rn_d/switch/sbin" "$_rn_d/switch/opt" 2>/dev/null |
         awk '{ s += $1 } END { print s + 0 }')
-    echo $((_rn_k + _rn_k / 4 + 16384))
+    if ! layer_ok; then
+        _rn_k=$((_rn_s + $(du -sk "$_rn_d/build" 2>/dev/null | awk '{ print $1 + 0; n = 1 } END { if (!n) print 0 }')))
+        echo $((_rn_k + _rn_k / 4 + 16384)); return 0
+    fi
+    _rn_m=$(own_pkgs "$_rn_d"); _rn_m=$((${_rn_m#* } / 1024))
+    [ "$_rn_m" != 0 ] || { echo $((_rn_s + _rn_s / 4 + 16384)); return 0; }
+    _rn_m=$((_rn_m + _rn_m / 10))
+    [ "$_rn_m" -ge "$STEP_K" ] || _rn_m=$STEP_K
+    echo $((_rn_s + _rn_s / 4 + _rn_m + 32768))
+}
+
+# left_pkgs DEPDIR: the package files an earlier replay downloaded into a
+# deployment's layers, one per line
+left_pkgs() {
+    for _lp in "$1"/build/var/cache/apk/*.apk "$1"/switch/var/cache/apk/*.apk; do
+        [ -f "$_lp" ] && [ ! -L "$_lp" ] && echo "$_lp"
+    done
+    return 0
+}
+
+# drop_left_pkgs: those of every deployment that isn't in use go (015 FR-003): they
+# are no part of it, a rollback works the same without them
+drop_left_pkgs() {
+    for _dl in "$UD/deployments"/*; do
+        [ -d "$_dl" ] && ! dep_mounted "${_dl##*/}" && [ "${_dl##*/}" != "$(cat "$RUN_DIR/booted" 2>/dev/null)" ] || continue
+        left_pkgs "$_dl" | while IFS= read -r _df; do rm -f "$_df"; done
+    done
+    return 0
+}
+
+# prev_for_room: the previous deployment when it may go for an update's room (015
+# FR-010), else nothing: not pinned, not in use, named by nothing else, and the
+# current one has been current for PREV_KEEP_S (its clock must say so)
+prev_for_room() {
+    _pr_s=$1
+    _pr=$(gs_kv "$_pr_s/deploy" previous)
+    [ -n "$_pr" ] && [ -r "$UD/deployments/$_pr/meta" ] || return 0
+    _pr_m=$(cat "$UD/deployments/$_pr/meta")
+    [ "$(meta_kv "$_pr_m" pinned)" != 1 ] || return 0
+    for _pr_k in current candidate staged; do [ "$_pr" != "$(gs_kv "$_pr_s/deploy" $_pr_k)" ] || return 0; done
+    [ "$_pr" != "$(cat "$RUN_DIR/booted" 2>/dev/null)" ] && ! dep_mounted "$_pr" || return 0
+    _pr_t=$(meta_kv "$_pr_m" current_until)
+    case "$_pr_t" in ''|*[!0-9]*) return 0 ;; esac
+    [ $(($(date +%s) - _pr_t)) -ge "$PREV_KEEP_S" ] || return 0
+    echo "$_pr"
+}
+
+# make_room NEED_K: NEED_K free on userdata, or 1 (015 FR-009, FR-010). The order:
+# what earlier updates left behind, then the previous deployment, and that only
+# when it makes the room. Run after gc_deployments, which takes the earlier ones
+# beyond previous. ROOM_FREE: the free KiB then. ROOM_GONE: the time the removed
+# previous deployment was last current. Needs state_open_rw + UD, cur.
+ROOM_FREE='' ROOM_GONE=''
+make_room() {
+    ROOM_FREE=$(free_k "$UD")
+    [ -n "$ROOM_FREE" ] || return 0        # can't be read: the write itself tells
+    [ "$ROOM_FREE" -lt "$1" ] || return 0
+    drop_left_pkgs
+    # the running one's, through its own root; a person who keeps a package cache has
+    # /etc/apk/cache, and it is theirs
+    _mr_r=${GLASSINE_DEPLOY_ROOT:-/}; _mr_r=${_mr_r%/}
+    if [ "$cur" = "$(cat "$RUN_DIR/booted" 2>/dev/null)" ] && [ ! -e "$_mr_r/etc/apk/cache" ] && [ ! -L "$_mr_r/etc/apk/cache" ]; then
+        for _mr_f in "$_mr_r"/var/cache/apk/*.apk; do [ -f "$_mr_f" ] && rm -f "$_mr_f"; done
+    fi
+    sync; ROOM_FREE=$(free_k "$UD")
+    [ "${ROOM_FREE:-0}" -lt "$1" ] || return 0
+    _mr_p=$(prev_for_room "$S")
+    [ -n "$_mr_p" ] || return 1
+    _mr_o=$(own_k "$UD/deployments/$_mr_p")
+    if [ $((ROOM_FREE + _mr_o)) -lt "$1" ]; then
+        echo "glassine-deploy: room short on userdata (${ROOM_FREE}/$1 KiB free/needed); without the previous deployment $_mr_p it still would be: kept" >&2
+        return 1
+    fi
+    _mr_t=$(gs_kv "$UD/deployments/$_mr_p/meta" current_until)
+    _mr_k=previous=; [ "$_mr_p" != "$(gs_kv "$S/deploy" failed)" ] || _mr_k='previous= failed='
+    # the state first: a cut removal then leaves a deployment nothing names
+    # shellcheck disable=SC2086  # one key per word
+    gs_update "$S/deploy" $_mr_k || return 1
+    ROOM_GONE=$_mr_t
+    dep_remove "$_mr_p" || :
+    klog "the previous deployment $_mr_p removed: room for the update (userdata ${ROOM_FREE}/$1 KiB free/needed)"
+    # shellcheck disable=SC2086  # one base per word
+    gc_bases $GC_BASE_KEEP ${base:-}
+    sync; ROOM_FREE=$(free_k "$UD")
+    [ "${ROOM_FREE:-0}" -ge "$1" ]
+}
+
+# room_note NEED_K: what update reports about a stage's room (ROOM_FILE, its scratch file)
+room_note() {
+    [ -n "${GLASSINE_DEPLOY_ROOM_FILE:-}" ] || return 0
+    _ro_s=0
+    if [ -n "${1:-}" ] && [ "${ROOM_FREE:-0}" -lt "$1" ]; then _ro_s=$(($1 - ${ROOM_FREE:-0})); fi
+    printf 'short_kib=%s\nrestore_removed=%s\n' "$_ro_s" "$ROOM_GONE" > "$GLASSINE_DEPLOY_ROOM_FILE" || :
+}
+
+# need_room NEED_K: make_room, or exit 5 with the numbers
+need_room() {
+    if make_room "$1"; then room_note "$1"; return 0; fi
+    room_note "$1"
+    fail 5 "not enough space on userdata for the replay: about $1 KiB needed, ${ROOM_FREE:-?} KiB free, $(($1 - ${ROOM_FREE:-0})) KiB missing; nothing staged (glassine-deploy list shows what takes space; remove ID frees a deployment)"
 }
 
 # room_read CUR: the free space and the room needed on both partitions, KiB:
@@ -628,7 +780,7 @@ base_excl_k() {
 room_reachable() {
     _rr_ud=$RS_UD _rr_sys=$RS_SYS _rr_bases=''
     for _rr_id in $1; do
-        _rr_ud=$((_rr_ud + $(du -sk "$UD/deployments/$_rr_id" 2>/dev/null | awk '{ print $1 + 0 }')))
+        _rr_ud=$((_rr_ud + $(own_k "$UD/deployments/$_rr_id")))
     done
     if [ "$RS_SYS" -lt "$RS_SYS_NEED" ]; then
         # the bases the deployments that stay use (and the one being staged)
@@ -675,6 +827,7 @@ gc_deployments() {
     _gc_keep=" $_gc_cur $_gc_prev $(gs_kv "$S/deploy" candidate) $(gs_kv "$S/deploy" staged) $(gs_kv "$S/deploy" failed) $(cat "$RUN_DIR/booted" 2>/dev/null) "
     _gc_n=$(keep_updates)
     trash_purge
+    drop_left_pkgs
     _gc_done='' _gc_early='' _gc_used=0
     for _gc_d in "$UD/deployments"/*; do
         [ -d "$_gc_d" ] || continue
@@ -972,6 +1125,9 @@ cmd_list() {
             bv=''; [ -n "$b" ] && [ "$bp" = yes ] && bv=$(base_version "$SYS_DIR" "$b")
             out version "$bv"; out kernel "$(meta_kv "$m" kernel)"
             out created "$(meta_kv "$m" created)"; out size_kib "$(ud_size_kib "deployments/$id")"
+            # own_kib: what removing it frees (files shared with another one don't count)
+            ok=''; ud_mounted && [ -d "$USERDATA_MNT/$USERDATA_PREFIX/deployments/$id" ] && ok=$(own_k "$USERDATA_MNT/$USERDATA_PREFIX/deployments/$id")
+            out own_kib "$ok"
             out current_until "$(meta_kv "$m" current_until)"
             pin=no; [ "$(meta_kv "$m" pinned)" = 1 ] && pin=yes
             out pinned "$pin"
@@ -1022,6 +1178,12 @@ cmd_rollback() {
     [ -n "$prev" ] || die "there is no previous deployment"
     KGATE=cancel
     do_select "$prev"
+    # the base gone back from isn't prepared again by update --auto (as unstage does); a
+    # declined one is the newest already
+    _rb=$(meta_kv "$(ud_cat "deployments/$cur/meta")" base)
+    if [ -n "$_rb" ] && [ "$_rb" != "$_b" ] && [ -z "$(gs_kv "$S/update" declined)" ]; then
+        gs_update "$S/update" "declined=$_rb" || echo "glassine-deploy: cannot write $S/update: update --auto may prepare $_rb again" >&2
+    fi
 }
 
 cmd_hibernate_invalidate() {
@@ -1168,6 +1330,150 @@ replay_apk() {
         /sbin/apk --no-progress --cache-dir /var/cache/apk "$@" 9>&-
 }
 
+# replay_mount: the new deployment as the replay's chroot: an overlay on its base
+# and what the steps before left in its build layer. The upper is an empty layer of
+# its own for every step (015 FR-004): a file of the build layer may be the running
+# deployment's own (a hard link), and the overlay copies it before a write. Without
+# the tool for the layers the build layer itself is the upper, and nothing is shared.
+replay_mount() {
+    M=$RUN_DIR/replay.$$
+    if layer_ok; then
+        # a work directory belongs to one upper
+        rm -rf "$NEW_DEP/step" "$NEW_DEP/step-work"
+        mkdir -p "$M" "$NEW_DEP/step" "$NEW_DEP/step-work" || die "cannot create $NEW_DEP/step"
+        _rm_o="lowerdir=$NEW_DEP/build:$nbd,upperdir=$NEW_DEP/step,workdir=$NEW_DEP/step-work"
+        # no directory or file that only refers to a lower layer: the step's layer is
+        # taken apart afterwards (a kernel without these options has neither)
+        mount -t overlay overlay -o "$_rm_o,redirect_dir=off,metacopy=off" "$M" 2>/dev/null ||
+            mount -t overlay overlay -o "$_rm_o" "$M" || die "cannot assemble the new deployment at $M"
+    else
+        gr_mount_overlay "$M" "$nbd" "$NEW_DEP/build" "$NEW_DEP/work" || die "cannot assemble the new deployment at $M"
+    fi
+    REPLAY_MNT=$M
+    # the API file systems and the package cache; an empty /run: nothing starts
+    mkdir -p "$M/var/cache/apk" "$M/run" "$M/tmp" "$M/proc" "$M/sys" "$M/dev"
+    mount --bind /dev "$M/dev" && REPLAY_BINDS="/dev $REPLAY_BINDS" || die "cannot bind /dev"
+    mount -t proc proc "$M/proc" && REPLAY_BINDS="/proc $REPLAY_BINDS" || die "cannot mount /proc"
+    mount -t tmpfs tmpfs "$M/run" && REPLAY_BINDS="/run $REPLAY_BINDS" || die "cannot mount /run"
+    mount -t tmpfs tmpfs "$M/tmp" && REPLAY_BINDS="/tmp $REPLAY_BINDS" || die "cannot mount /tmp"
+    mount --bind "$NEW_DEP/apk-cache" "$M/var/cache/apk" && REPLAY_BINDS="/var/cache/apk $REPLAY_BINDS" || die "cannot bind the package cache"
+    if [ -e /etc/resolv.conf ] && [ ! -L "$M/etc/resolv.conf" ]; then
+        [ -e "$M/etc/resolv.conf" ] || { : > "$M/etc/resolv.conf" && REPLAY_RESOLV=1; }
+        mount --bind /etc/resolv.conf "$M/etc/resolv.conf" && REPLAY_BINDS="/etc/resolv.conf $REPLAY_BINDS" || die "cannot bind resolv.conf"
+    fi
+}
+
+# replay_seed: the new deployment's own package cache (gone after the replay), with
+# the lists and the packages the running deployment has cached: without a network
+# they do. A package is a link to the cached one, never written to
+replay_seed() {
+    _sd=$NEW_DEP/apk-cache
+    mkdir -p "$_sd" || die "cannot set up a writable package cache in $NEW_DEP"
+    for _sf in "$view"/var/cache/apk/*; do
+        [ -f "$_sf" ] && [ ! -L "$_sf" ] || continue
+        _sn=${_sf##*/} _sl=0
+        case "$_sn" in
+        *.apk)
+            for _sg in switch build; do
+                _sg=$UD/deployments/$cur/$_sg/var/cache/apk/$_sn
+                [ -f "$_sg" ] && [ ! -L "$_sg" ] && ln -f "$_sg" "$_sd/$_sn" 2>/dev/null && { _sl=1; break; }
+            done ;;
+        esac
+        [ "$_sl" = 1 ] || cp -p "$_sf" "$_sd/$_sn" 2>/dev/null || :
+    done
+}
+
+# replay_settle: after a step: the chroot down, the downloads away, the step's files
+# that the running deployment's build layer has too become links to them, then the
+# step goes into the new build layer (glassine-layer). 1: it can't be done here, and
+# the rest of this run does without it (LAYER empty)
+replay_settle() {
+    replay_umount || die "the replay's root stays mounted; nothing staged"
+    rm -f "$NEW_DEP"/apk-cache/*.apk
+    layer_ok || return 0
+    if [ -d "$UD/deployments/$cur/build" ]; then
+        "$LAYER" share "$NEW_DEP/step" "$UD/deployments/$cur/build" >> "$t/shared" || { LAYER=''; return 1; }
+    fi
+    "$LAYER" merge "$NEW_DEP/step" "$NEW_DEP/build" "$nbd" || { LAYER=''; return 1; }
+    rm -rf "$NEW_DEP/step" "$NEW_DEP/step-work"
+}
+
+# replay_plan CMD FILE: what CMD with FILE's entries would install, in the order apk
+# does: "step name version files download new" per line of $t/plan, sizes in bytes
+# from the package lists; new=0 when the running deployment's build layer has that
+# version (its files are shared); a step holds about STEP_K. Empty: no plan (apk
+# refuses it, or says it in another way), the command itself tells
+replay_plan() {
+    : > "$t/plan"
+    layer_ok || return 0
+    ( replay_list "$1" "$2" --simulate ) > "$t/sim" 2>/dev/null || return 0
+    sed -n 's|^([ 0-9/]*) \(Installing\) \([^ ]*\) (\([^ )]*\)).*|\2 \3|p; s|^([ 0-9/]*) \(Upgrading\) \([^ ]*\) ([^ ]* -> \([^ )]*\)).*|\2 \3|p' "$t/sim" > "$t/list"
+    for _pi in "$NEW_DEP"/apk-cache/APKINDEX.*.tar.gz; do [ -f "$_pi" ] && tar -xzOf "$_pi" APKINDEX 2>/dev/null; echo; done |
+        awk -F: '/^P:/ { p = $2 } /^V:/ { v = $2 } /^S:/ { s = $2 } /^I:/ { i = $2 } $0 == "" { if (p != "") print p, v, i + 0, s + 0; p = ""; s = i = 0 }' > "$t/index"
+    : > "$t/bi"
+    _pd=$UD/deployments/$cur/build/lib/apk/db/installed; [ -f "$_pd" ] || _pd=$UD/deployments/$cur/build/usr/lib/apk/db/installed
+    [ ! -f "$_pd" ] || pkg_db "$_pd" > "$t/bi"
+    awk -v lim="$STEP_K" 'BEGIN { g = 1; lim *= 1024 }
+        FILENAME == ARGV[1] { i[$1 " " $2] = $3; s[$1 " " $2] = $4; next }
+        FILENAME == ARGV[2] { have[$1 " " $2] = 1; next }
+        { k = $1 " " $2; w = i[k] + s[k]; if (lim > 0 && sum > 0 && sum + w > lim) { g++; sum = 0 }
+          sum += w; print g, $1, $2, i[k] + 0, s[k] + 0, (k in have) ? 0 : 1 }' "$t/index" "$t/bi" "$t/list" > "$t/plan"
+}
+
+# replay_plan_room: the room the plan needs: its largest step with the downloads,
+# the files nothing has yet, 32 MiB (exit 5 when there isn't). With WHOLE=1, in one
+# go: all of it
+replay_plan_room() {
+    [ -s "$t/plan" ] || return 0
+    need_room "$(awk -v whole="$WHOLE" '{ n = $4 + $5; all += n; if ($6) own += $4; st[$1] += n; if (st[$1] > m) m = st[$1] }
+        END { printf "%d\n", ((whole ? all : m + own) * 1.1) / 1024 + 32768 }' "$t/plan")"
+}
+
+# replay_cmd CMD FILE: CMD (add, upgrade) with FILE's entries. First the plan's
+# steps but the last, each one's packages by exact version, then the world file as
+# it was and the command itself, which finds them installed and does the rest: what
+# is installed is what it alone would have installed. 1: that didn't hold
+replay_cmd() {
+    [ -s "$2" ] || return 0
+    replay_plan "$1" "$2"
+    replay_plan_room
+    _rc_n=$(tail -n 1 "$t/plan" | cut -d ' ' -f 1)
+    if [ "$WHOLE" = 0 ] && [ "${_rc_n:-1}" -gt 1 ]; then
+        cp "$M/etc/apk/world" "$t/world" || die "cannot read the world file"
+        _rc_i=1
+        while [ "$_rc_i" -lt "$_rc_n" ]; do
+            awk -v g="$_rc_i" '$1 == g { print $2 "=" $3 }' "$t/plan" > "$t/step"
+            replay_list add "$t/step" || return 1
+            replay_settle || return 1
+            replay_mount
+            _rc_i=$((_rc_i + 1))
+        done
+        cat "$t/world" > "$M/etc/apk/world" || die "cannot write the world file"
+    fi
+    replay_list "$1" "$2" || { [ "${_rc_n:-1}" -gt 1 ] && [ "$WHOLE" = 0 ] && return 1; return 7; }
+    pkg_db "$M/lib/apk/db/installed" > "$t/ri"
+    [ "$WHOLE" = 1 ] || [ -z "$(awk 'FILENAME == ARGV[1] { h[$0] = 1; next } !(($2 " " $3) in h)' "$t/ri" "$t/plan")" ]
+}
+
+# replay_all: the replay itself, from an empty build layer. WHOLE=0: in steps; 1: each
+# command in one go. 1: the steps can't do it (the caller does it again in one go)
+replay_all() {
+    replay_mount
+    cat "$t/repos" >> "$M/etc/apk/repositories" || die "cannot write the repositories"
+    for k in "$view"/etc/apk/keys/*; do
+        [ -e "$k" ] && [ ! -e "$M/etc/apk/keys/${k##*/}" ] && cp -p "$k" "$M/etc/apk/keys/"
+    done
+    replay_apk update || echo "glassine-deploy: no fresh package lists, going on with the cached ones"
+    replay_list del "$t/del" ||
+        fail 7 "removing your removed packages failed; nothing staged. --no-replay stages the bare base"
+    replay_cmd add "$t/add"; case $? in 0) ;; 1) return 1 ;; *)
+        fail 7 "your added packages do not install on base $base; nothing staged. --without NAME leaves one out, --no-replay stages the bare base" ;; esac
+    replay_cmd upgrade "$t/up"; case $? in 0) ;; 1) return 1 ;; *)
+        fail 7 "your upgraded packages do not upgrade on base $base; nothing staged. --no-replay stages the bare base" ;; esac
+    pkg_db "$M/lib/apk/db/installed" > "$t/ri"
+    replay_settle
+}
+
 # do_replay: the user's package changes on the running deployment, against its
 # base, applied to the new deployment's build layer on $base. Needs state_open_rw
 # + UD, cur, NEW_DEP. Sets nothing; dies or fails 7, which removes NEW_DEP.
@@ -1246,42 +1552,24 @@ do_replay() {
     if [ -s "$t/add" ] || [ -s "$t/del" ] || [ -s "$t/up" ]; then
         echo "glassine-deploy: replaying your packages on base $base: add $(tr '\n' ' ' < "$t/add"); remove $(tr '\n' ' ' < "$t/del"); upgrade $(tr '\n' ' ' < "$t/up")"
         [ -x "$nbd/sbin/apk" ] && [ -x "$nbd/usr/bin/env" ] || die "base $base has no apk to replay with; --no-replay stages without your packages"
-        M=$RUN_DIR/replay.$$
-        gr_mount_overlay "$M" "$nbd" "$NEW_DEP/build" "$NEW_DEP/work" || die "cannot assemble the new deployment at $M"
-        REPLAY_MNT=$M
-        cat "$t/repos" >> "$M/etc/apk/repositories" || die "cannot write the repositories"
-        for k in "$view"/etc/apk/keys/*; do
-            [ -e "$k" ] && [ ! -e "$M/etc/apk/keys/${k##*/}" ] && cp -p "$k" "$M/etc/apk/keys/"
-        done
-        # the API file systems and the package cache; an empty /run: nothing starts
-        mkdir -p "$M/var/cache/apk" "$M/run" "$M/tmp" "$M/proc" "$M/sys" "$M/dev"
-        mount --bind /dev "$M/dev" && REPLAY_BINDS="/dev $REPLAY_BINDS" || die "cannot bind /dev"
-        mount -t proc proc "$M/proc" && REPLAY_BINDS="/proc $REPLAY_BINDS" || die "cannot mount /proc"
-        mount -t tmpfs tmpfs "$M/run" && REPLAY_BINDS="/run $REPLAY_BINDS" || die "cannot mount /run"
-        mount -t tmpfs tmpfs "$M/tmp" && REPLAY_BINDS="/tmp $REPLAY_BINDS" || die "cannot mount /tmp"
-        if [ -n "$TMP_VIEW" ]; then
-            # not the booted deployment: its view is read-only, and so is a bind of a
-            # directory in it (apk could not write the lists or the downloads): the
-            # cache is a directory of the new deployment, on userdata, gone after the replay
-            mkdir -p "$NEW_DEP/apk-cache" && mount --bind "$NEW_DEP/apk-cache" "$M/var/cache/apk" &&
-                REPLAY_BINDS="/var/cache/apk $REPLAY_BINDS" || die "cannot set up a writable package cache in $NEW_DEP"
-        elif [ -d "$view/var/cache/apk" ]; then
-            mount --bind "$view/var/cache/apk" "$M/var/cache/apk" && REPLAY_BINDS="/var/cache/apk $REPLAY_BINDS" || die "cannot bind the package cache"
+        replay_seed
+        : > "$t/shared"
+        WHOLE=0
+        if ! replay_all; then
+            # steps that don't give what the one command gives, or a tool that can't
+            # work here: from the start, in one go, as long as the room allows
+            echo "glassine-deploy: the packages don't go in in steps; again in one go"
+            replay_umount || die "the replay's root stays mounted; nothing staged"
+            rm -rf "$NEW_DEP/build" "$NEW_DEP/step" "$NEW_DEP/step-work"; mkdir -p "$NEW_DEP/build"
+            replay_seed
+            : > "$t/shared"
+            WHOLE=1
+            # nothing is shared without the tool: the room for all of it
+            layer_ok || need_room "$(replay_need_k "$cur")"
+            replay_all || die "the replayed packages can't be put into the new deployment; nothing staged"
         fi
-        if [ -e /etc/resolv.conf ] && [ ! -L "$M/etc/resolv.conf" ]; then
-            [ -e "$M/etc/resolv.conf" ] || { : > "$M/etc/resolv.conf" && REPLAY_RESOLV=1; }
-            mount --bind /etc/resolv.conf "$M/etc/resolv.conf" && REPLAY_BINDS="/etc/resolv.conf $REPLAY_BINDS" || die "cannot bind resolv.conf"
-        fi
-        replay_apk update || echo "glassine-deploy: no fresh package lists, going on with the cached ones"
-        replay_list del "$t/del" ||
-            fail 7 "removing your removed packages failed; nothing staged. --no-replay stages the bare base"
-        replay_list add "$t/add" ||
-            fail 7 "your added packages do not install on base $base; nothing staged. --without NAME leaves one out, --no-replay stages the bare base"
-        replay_list upgrade "$t/up" ||
-            fail 7 "your upgraded packages do not upgrade on base $base; nothing staged. --no-replay stages the bare base"
-        pkg_db "$M/lib/apk/db/installed" > "$t/ri"
-        replay_umount
-        rm -rf "$NEW_DEP/apk-cache"
+        awk -F '[ =]' '{ f += $2; k += $4 } END { if (f) printf "glassine-deploy: %d files (%d KiB) are the running deployment'"'"'s, shared\n", f, k }' "$t/shared"
+        rm -rf "$NEW_DEP/apk-cache" "$NEW_DEP/step" "$NEW_DEP/step-work"
     fi
     # no silent downgrade: every package the running deployment has, against the new
     # one, and every package of the new base, against what the replay made of it
@@ -1307,16 +1595,10 @@ EOF
     rm -rf "$t"; REPLAY_TMP=''
 }
 
-# replay_space_check: refuses (exit 5, nothing staged) when userdata has less
-# free space than the replay is likely to need (replay_need_k of the current
-# deployment). An estimate, not a promise: a replay that still runs out of space
-# removes what it made.
-replay_space_check() {
-    _rc_need=$(replay_need_k "$cur")
-    _rc_avail=$(df -Pk "$UD" | awk 'NR == 2 { print $4 }')
-    [ "${_rc_avail:-0}" -ge "$_rc_need" ] ||
-        fail 5 "not enough space on userdata for the replay: about ${_rc_need} KiB needed, ${_rc_avail:-?} KiB free; nothing staged (glassine-deploy list shows what takes space; remove ID frees a deployment)"
-}
+# replay_space_check: the room for the replay (replay_need_k of the current
+# deployment, an estimate; replay_plan_room has the exact numbers before the first
+# package goes in), or exit 5 and nothing staged
+replay_space_check() { need_room "$(replay_need_k "$cur")"; }
 
 # stage_new: a new deployment on $base (kind, carry set) becomes the staged one;
 # --now switches at once. Needs state_open_rw + UD, cur.
@@ -2331,14 +2613,17 @@ cmd_init() {
 # --- update (specs/014-base-updates) -------------------------------------------
 # U_ variables hold what the report and the result file say.
 U_RESULT='' U_REASON='' U_EXIT=0 U_SERIAL='' U_CUR='' U_NEWEST='' U_PATH='' U_STEPS=0 U_BYTES=0 U_STAGED='' U_MODE=manual U_TARGET='' U_CHAN=''
+# the room (015): KiB missing for the update (0: enough, empty: not known), the bytes
+# of packages the replay downloads, and the time of a restore point it removed
+U_SHORT='' U_PKGS=0 U_GONE=''
 U_REC=0 U_FINAL=1
 
 # upd_rec: RUN_DIR/update-check (docs/deployments.md, "The update result"), atomically
 upd_rec() {
     [ "$U_REC" = 1 ] || return 0
     mkdir -p "$RUN_DIR" 2>/dev/null || return 0
-    printf 'format=1\nat=%s\nmode=%s\nresult=%s\nreason=%s\nexit=%s\ntarget=%s\nchannel=%s\nserial=%s\ncurrent=%s\nnewest=%s\npath=%s\nsteps=%s\nbytes=%s\nstaged=%s\n' \
-        "$(date +%s)" "$U_MODE" "$U_RESULT" "$U_REASON" "$U_EXIT" "$U_TARGET" "$U_CHAN" "$U_SERIAL" "$U_CUR" "$U_NEWEST" "$U_PATH" "$U_STEPS" "$U_BYTES" "$U_STAGED" |
+    printf 'format=1\nat=%s\nmode=%s\nresult=%s\nreason=%s\nexit=%s\ntarget=%s\nchannel=%s\nserial=%s\ncurrent=%s\nnewest=%s\npath=%s\nsteps=%s\nbytes=%s\nstaged=%s\nshort_kib=%s\npackage_bytes=%s\nrestore_removed=%s\n' \
+        "$(date +%s)" "$U_MODE" "$U_RESULT" "$U_REASON" "$U_EXIT" "$U_TARGET" "$U_CHAN" "$U_SERIAL" "$U_CUR" "$U_NEWEST" "$U_PATH" "$U_STEPS" "$U_BYTES" "$U_STAGED" "$U_SHORT" "$U_PKGS" "$U_GONE" |
         gs_write "$RUN_DIR/update-check" 2>/dev/null || :
 }
 
@@ -2351,6 +2636,7 @@ upd_report() {
         out type update; out result "$U_RESULT"; out reason "$U_REASON"; out exit "$U_EXIT"; out mode "$U_MODE"
         out target "$U_TARGET"; out channel "$U_CHAN"; out serial "$U_SERIAL"; out current "$U_CUR"; out newest "$U_NEWEST"
         out path "$U_PATH"; out steps "$U_STEPS"; out bytes "$U_BYTES"; out staged "$U_STAGED"
+        out short_kib "$U_SHORT"; out package_bytes "$U_PKGS"; out restore_removed "$U_GONE"
         emit
         if [ -n "$U_TMP" ] && [ -r "$U_TMP/steps" ]; then
             _n=0
@@ -2364,20 +2650,23 @@ upd_report() {
         case "$U_RESULT" in
         up-to-date) echo "glassine-deploy: up to date ($U_REASON); base $U_NEWEST" ;;
         skipped) echo "glassine-deploy: base $U_NEWEST is not staged: $U_REASON" ;;
-        available) echo "glassine-deploy: update available: ${U_CUR:-none} -> $U_NEWEST, $U_PATH ($U_STEPS step(s), $U_BYTES bytes)" ;;
+        available) echo "glassine-deploy: update available: ${U_CUR:-none} -> $U_NEWEST, $U_PATH ($U_STEPS step(s), $U_BYTES bytes, and about $U_PKGS bytes of your packages)"
+            [ "${U_SHORT:-0}" = 0 ] || echo "glassine-deploy: not enough space on userdata for it: about $U_SHORT KiB missing" ;;
         waiting)
             if [ "$U_REASON" = kernel ]; then echo "glassine-deploy: base $U_NEWEST is received and waits: the current kernel does not cover it; it is staged once a kernel that does has been accepted"
-            else echo "glassine-deploy: update ${U_CUR:-none} -> $U_NEWEST waits: $U_REASON ($U_BYTES bytes to download)"; fi ;;
+            else echo "glassine-deploy: update ${U_CUR:-none} -> $U_NEWEST waits: $U_REASON ($U_BYTES bytes to download, and about $U_PKGS bytes of your packages)"; fi ;;
         unavailable) echo "glassine-deploy: no updates are published for this device yet" ;;
         staged) echo "glassine-deploy: update ready: base $U_STAGED is staged; restart to update (any restart applies it)" ;;
         esac
     fi
 }
 
-# ufail CODE REASON MESSAGE: record and report a failure, then exit
+# ufail CODE REASON MESSAGE: record and report a failure, its message in the log too
+# (syslog where there is one: nobody reads the periodic job's stderr), then exit
 ufail() {
     U_EXIT=$1 _ur=$2; shift 2
     echo "glassine-deploy: $*" >&2
+    if command -v logger >/dev/null 2>&1; then logger -p daemon.err -t glassine-deploy "update failed ($_ur, exit $U_EXIT): $*" >/dev/null 2>&1 || :; fi
     upd_report failed "$_ur"
     exit "$U_EXIT"
 }
@@ -2390,6 +2679,28 @@ uunavail() {
     if command -v logger >/dev/null 2>&1; then logger -t glassine-deploy "update: no channel ($1): $2" >/dev/null 2>&1 || :; fi
     upd_report unavailable "$_ur"
     exit 11
+}
+
+# upd_room: U_SHORT and U_PKGS as far as they can be told before the new base is
+# here: the running deployment's packages against what the replay is likely to need,
+# with the room make_room could make. Reads only
+upd_room() {
+    ud_mounted && [ -n "$_cur" ] && [ -d "$USERDATA_MNT/$USERDATA_PREFIX/deployments/$_cur" ] || return 0
+    UD=$USERDATA_MNT/$USERDATA_PREFIX
+    U_PKGS=$(own_pkgs "$UD/deployments/$_cur"); U_PKGS=${U_PKGS% *}
+    _ur_f=$(free_k "$UD")
+    [ -n "$_ur_f" ] || return 0
+    _ur_n=$(replay_need_k "$_cur")
+    if [ "$_ur_f" -lt "$_ur_n" ]; then
+        _ur_p=$(prev_for_room "$S")
+        if [ -n "$_ur_p" ]; then _ur_f=$((_ur_f + $(own_k "$UD/deployments/$_ur_p"))); fi
+        for _ur_d in "$UD/deployments"/*; do
+            [ -d "$_ur_d" ] && [ "${_ur_d##*/}" != "$_ur_p" ] || continue
+            _ur_f=$((_ur_f + $(left_pkgs "$_ur_d" | while IFS= read -r _ur_x; do du -k "$_ur_x"; done | awk '{ s += $1 } END { print s + 0 }')))
+        done
+    fi
+    U_SHORT=0
+    [ "$_ur_f" -ge "$_ur_n" ] || U_SHORT=$((_ur_n - _ur_f))
 }
 
 upd_url_ok() {
@@ -2609,12 +2920,13 @@ EOF
     elif [ -z "$_start" ]; then U_PATH=full
     else U_PATH=deltas; fi
 
+    upd_room
     if [ "$UPD_CHECK" = 1 ]; then upd_report available; return 0; fi
 
     # --- the run ---
     confirm "Download $U_BYTES bytes and stage base $U_NEWEST?"
     YES=1
-    if [ "$AUTO" = 1 ] && [ "$U_BYTES" -gt 0 ]; then
+    if [ "$AUTO" = 1 ] && [ $((U_BYTES + U_PKGS)) -gt 0 ]; then
         _w=$(upd_wait_reason)
         if [ -n "$_w" ]; then upd_report waiting "$_w"; return 0; fi
     fi
@@ -2654,6 +2966,7 @@ EOF
             _free=$(free_k "$UD")
         fi
         if [ -n "$_free" ] && [ "$_free" -lt "$_need" ]; then
+            U_SHORT=$((_need - _free))
             ufail 5 no-room "not enough space on userdata for the download: $_need KiB needed, $_free KiB free, $((_need - _free)) KiB missing; nothing staged"
         fi
     fi
@@ -2699,11 +3012,22 @@ EOF
         sys_release
         [ -n "$_stage" ] || ufail 1 internal "the newest base vanished"
     fi
-    "$SELF" stage "$_stage" --yes </dev/null; _rc=$?
+    U_SHORT=0
+    GLASSINE_DEPLOY_ROOM_FILE=$U_TMP/room "$SELF" stage "$_stage" --yes </dev/null 2>"$U_TMP/stage.err"; _rc=$?
+    cat "$U_TMP/stage.err" >&2
+    if [ -r "$U_TMP/room" ]; then
+        U_GONE=$(gs_kv "$U_TMP/room" restore_removed)
+        _rs=$(gs_kv "$U_TMP/room" short_kib); [ -z "$_rs" ] || U_SHORT=$_rs
+    fi
     # the kernel doesn't cover the new base (or a kernel trial is running): the base stays received,
     # nothing is staged, and a later run stages it once the kernel that covers it was accepted (spec 014 scenario 9)
     if [ "$_rc" = 8 ]; then U_EXIT=8; upd_report waiting kernel; exit 8; fi
-    [ "$_rc" = 0 ] || ufail "$_rc" stage "staging $_stage failed (exit $_rc); nothing staged"
+    if [ "$_rc" != 0 ]; then
+        # the reason stage gave, for the log: its last own line
+        _why=$(sed -n 's/^glassine-deploy: //p' "$U_TMP/stage.err" | tail -n 1)
+        case "$_rc" in 5) _wr=no-room ;; 7) _wr=packages ;; *) _wr=stage ;; esac
+        ufail "$_rc" "$_wr" "staging $_stage failed (exit $_rc): ${_why:-no reason given}"
+    fi
     U_STAGED=$_stage
     upd_report staged
 }

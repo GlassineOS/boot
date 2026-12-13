@@ -193,7 +193,25 @@ avail=$(df -Pk $W/udmnt | awk 'NR == 2 { print $4 }')
 fallocate -l $(( (avail - 400) * 1024 )) $W/udmnt/junk
 upd --yes; rc=$?
 ok "no room: exit 5, the missing amount said, unchanged" "[ $rc = 5 ] && grep -q 'KiB missing' $W/e && [ \"\$(snap)\" = $s0 ]"
+ok "no room for the download: the result says how much is missing" "[ \"\$(res reason)\" = no-room ] && [ \"\$(res short_kib)\" -gt 0 ]"
 rm -f $W/udmnt/junk
+
+# --- no room for the packages: the base is small, the replay isn't
+reset_dev b1; chan 23 b2 b1
+cd_=$U/deployments/$(gs_kv $S/state/deploy current); mkdir -p $cd_/build/usr $cd_/build/lib/apk/db
+dd if=/dev/urandom of=$cd_/build/usr/big bs=1k count=12000 2>/dev/null
+printf 'P:big\nV:1-r0\nS:5000000\nI:12000000\n\n' > $cd_/build/lib/apk/db/installed
+avail=$(df -Pk $W/udmnt | awk 'NR == 2 { print $4 }'); fallocate -l $(( (avail - 20000) * 1024 )) $W/udmnt/junk
+upd --check --record --porcelain; rc=$?
+ok "room: a check says before the download what is missing and what the packages weigh" "[ $rc = 0 ] && [ \"\$(res result)\" = available ] && [ \"\$(res short_kib)\" -gt 0 ] && [ \"\$(res package_bytes)\" = 5000000 ]"
+mkdir -p $W/shim; printf '#!/bin/sh\necho "$*" >> %s/logged\n' $W > $W/shim/logger
+chmod +x $W/shim/logger; rm -f $W/logged
+PATH=$W/shim:$PATH upd --yes; rc=$?
+ok "room: the stage's exit 5 is no-room with the amount, not 'stage'" "[ $rc = 5 ] && [ \"\$(res reason)\" = no-room ] && [ \"\$(res short_kib)\" -gt 0 ]"
+ok "room: the reason is one line in the log" "grep -q 'update failed (no-room, exit 5).*KiB missing' $W/logged"
+rm -f $W/udmnt/junk; upd --check --record
+ok "room: with room the check says nothing is missing" "[ \"\$(res short_kib)\" = 0 ]"
+rm -rf $cd_/build/usr $cd_/build/lib
 
 # --- --auto: waits on a low battery, goes on at a good one or on the charger
 reset_dev b1; chan 24 b2 b1; s0=$(snap)
@@ -229,6 +247,17 @@ ok "a manual update installs it again and clears declined" "[ \"\$(staged_base)\
 $G unstage --yes >/dev/null 2>&1; chan 31 b3 b2 b1
 upd --auto --yes
 ok "a newer base in the channel stages normally under --auto and clears declined" "[ \"\$(staged_base)\" = b3 ] && [ -z \"\$(gs_kv $S/state/update declined)\" ] && [ \"\$(res result)\" = staged ]"
+# a rollback: the base gone back from isn't prepared again by the job, a person can have it
+reset_dev b1; chan 41 b2 b1; upd --yes
+n=$(st staged); cp -a $U/deployments/$n $U/deployments/n2; sed -i 's/^base=.*/base=b2/' $U/deployments/n2/meta
+printf 'current=n2\nprevious=c1\ncandidate=\ntries=0\nstaged=\n' > $S/state/deploy; rm -rf $U/deployments/$n
+$G rollback --yes >$W/o 2>$W/e
+ok "rollback: previous starts next, the base gone back from is declined" "[ \"\$(st candidate)\" = c1 ] && [ \"\$(gs_kv $S/state/update declined)\" = b2 ]"
+printf 'current=c1\nprevious=n2\ncandidate=\ntries=0\nstaged=\n' > $S/state/deploy
+upd --auto --yes
+ok "after it: the job leaves that update alone" "[ \"\$(res reason)\" = declined ] && [ -z \"\$(st staged)\" ]"
+upd --yes
+ok "after it: a person gets it" "[ \"\$(staged_base)\" = b2 ]"
 
 # --- no channel for this device: not an error (exit 11), plain words, the detail in the log
 reset_dev b1; chan 40 b2 b1

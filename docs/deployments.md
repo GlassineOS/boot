@@ -247,7 +247,7 @@ glassine-deploy init POOL_MOUNT [--install-marker]
 | `list` | one record per deployment: id, state (`current`, `candidate`, `staged`, `previous`, `failed`, `kept`), base, kernel, created, size, `current_until`, `pinned=yes\|no` |
 | `pin ID`, `unpin ID` | set and clear `pinned=1` in the deployment's meta, with the state lock, in one atomic write. Any deployment can be pinned; a pinned one is never removed by a clean-up (a replaced staged one included) and `remove` refuses it. |
 | `select ID` | ID becomes the candidate with 2 tries; selecting current cancels a candidate. Never makes an untried deployment current. |
-| `rollback` | `select` previous |
+| `rollback` | `select` previous. When it is on another base, the current base is recorded as declined (`state/update`'s `declined=`, unless one is there): `update --auto` doesn't prepare it again ([System updates](#system-updates)) |
 | `hibernate-invalidate` | turns a hibernate image back into a plain swap file (that session is lost) |
 | `reset` | stages a new, empty deployment on current's base (`carry=migrate`; `--full`: `carry=none`). A new reset replaces a staged one. `--now` switches at once (for the recovery). Neither touches home, Flatpak's data or the developer folder (`home/`, `flatpak/`, `devmode/` above). |
 | `stage BASE` | like `reset`, on another base under `bases/` (a base update): `kind=update`, `carry=migrate`. Refuses a base that is not there or has no `/etc/passwd`. Before the replay it checks the free space on userdata (below); too little is exit 5, nothing staged. With no current deployment (the first start, or after userdata was formatted) it stages the first deployment: only with `--no-replay` (refused otherwise), `kind=install`, `carry=none`. |
@@ -297,10 +297,11 @@ are removed by themselves:
 - **Room:** then, while the system partition has less free space than one base
   update's room (64 MiB × 1.25) or userdata less than a replay's estimate (below,
   from current) plus `HIBERNATE_RESERVE_MB`, the oldest earlier deployment that is
-  not previous or pinned is removed (`room`), one at a time. The free space is read
+  not previous or pinned is removed (`room`), one at a time (previous: only by a replay
+  that has no other room, below). The free space is read
   again after each, and after its base has gone ([Unused bases](#unused-bases); the
   base being staged stays). Only when removing all of them would make the room:
-  userdata's free space plus their size, the system partition's free space plus the
+  userdata's free space plus their own room, the system partition's free space plus the
   exclusive part of the bases only they use (a lower bound); otherwise all stay,
   said on stderr, and the command goes on (a stage or switch that lacks space then
   stops with exit 5). Free space that can't be read (or no btrfs-progs) removes
@@ -322,14 +323,42 @@ are removed by themselves:
   (`previous=`, `failed=`) before the rename, so the state never names a deployment
   that is gone.
 
+**The replay in steps** ([spec 015](../specs/015-update-room/spec.md)). The packages go in
+in steps of about 96 MiB (files and downloads; at least one package), in the order
+`apk --simulate` gives. Each step has its own overlay: the upper is an empty `step/`, the
+lowers are the new build layer as far as it is and the new base. After a step its downloads
+(`apk-cache/`) are deleted, `glassine-layer share` turns every file that current's **build**
+layer has at the same path (same content, owner, mode, time, attributes) into a hard link to
+it, and `glassine-layer merge` moves the step into the new build layer. So a linked file is
+only ever in a lower: an install script or the running system that writes to it gets a copy.
+Files of a switch layer (the live upper) are never linked. The steps but the last install by
+exact version; then the world file is put back and the one command without steps runs, which
+finds its packages installed. When a step fails, or the result isn't what apk had planned,
+everything is done again in one go. Both tools' work is undone with the new deployment when
+anything fails; a cut one is a deployment nothing names, which the next clean-up removes.
+
 **Free space for a replay.** (This estimate is also the clean-up's room on userdata.)
-`stage` with a replay needs the room for the user's
-packages in the new build layer. Before it makes anything (and after the clean-up), it
-compares userdata's free space with an estimate: what the current deployment's build
-layer and the package directories of its switch layer (`/usr`, `/lib`, `/bin`,
-`/sbin`, `/opt`) take, a quarter more for the downloads, and 16 MiB. Less is exit 5,
-nothing staged. It is an estimate: a replay that still runs out of space removes what
-it made.
+Before `stage` makes anything (and after the clean-up) it compares userdata's free space
+with an estimate: the package directories of current's switch layer (`/usr`, `/lib`,
+`/bin`, `/sbin`, `/opt`) and a quarter more, the largest added package with its download
+plus a tenth (or a step's size, when that is more), and 32 MiB; 16 MiB instead of the last
+two without added packages. After `apk update`, before the first package goes in, it
+compares again with the plan's own numbers. When the room is short, in this order, the free
+space read again after each:
+
+1. Package files (`var/cache/apk/*.apk`) an earlier replay left go: every other
+   deployment's that isn't mounted (each clean-up does this too), then the running one's,
+   unless it has `/etc/apk/cache` (the person's own cache).
+2. The previous deployment goes when it isn't pinned, booted, mounted, current, candidate or
+   staged, current has been current for 3 days (`current_until` of previous; a clock before
+   it: no), and the free space plus its own room is enough. `previous=` is cleared first.
+   One line: `the previous deployment <id> removed: room for the update (…)`.
+3. Exit 5 with the needed, free and missing KiB, nothing staged.
+
+A deployment's **own room** is what deleting it frees: a file with a name in another
+deployment counts nothing (`glassine-layer usage`; `list --porcelain` has it as `own_kib`).
+Without `/usr/lib/glassine-boot/glassine-layer` nothing is linked and the estimate is all of
+current's packages, a quarter more, and 16 MiB.
 
 **Hibernation gate.** A command that writes refuses (exit 4) while userdata holds a
 hibernated session. With `--discard-hibernation` it asks first (`--yes` skips the
@@ -658,7 +687,7 @@ which mounts nothing read-write before the hibernation step), makes the system:
    a rollback the steps already received are skipped); the path is the deltas after it, oldest first, or
    the newest `full` when none is received or a delta is missing or does not follow its parent. The
    newest base already current, candidate or staged: "up to date". The newest base that is the last
-   failed deployment's: not staged again (`skipped`). The newest base that `unstage` dropped
+   failed deployment's: not staged again (`skipped`). The newest base that `unstage` dropped or `rollback` went back from
    (`state/update`'s `declined=`): `--auto` skips it (`skipped`, reason `declined`), so the periodic
    job doesn't stage it every 6 hours; `--check` still reports it, a manual `update` installs it, and
    any run that goes on to stage (a manual one, or `--auto` on a different, newer base) clears `declined=`
@@ -676,13 +705,13 @@ which mounts nothing read-write before the hibernation step), makes the system:
 5. **Locking.** One update at a time through `RUN_DIR/update.lock` (exit 6); the state lock is
    taken only by the `receive`, `stage` and `update-serial` children (each a `glassine-deploy` call),
    so a long download never keeps the shutdown switch or any other writer out.
-6. **`--auto`** (the periodic job): the check runs, but a download waits (result `waiting`, exit 0) on
+6. **`--auto`** (the periodic job): the check runs, but a run with something to download (`bytes` or `package_bytes`) waits (result `waiting`, exit 0) on
    a metered network (`nmcli -t -g GENERAL.METERED device show` says `yes…`) or a battery under 30 %
    that is discharging with no supply online (`/sys/class/power_supply`). A manual run ignores both.
    `--check` with `--auto` is refused.
 7. **`--porcelain`**: `glassine-deploy 1`, then `type=update` (`result`, `reason`, `exit`, `mode`,
    `target`, `channel`, `serial`, `current`, `newest`, `path` = `none|local|deltas|full`, `steps`,
-   `bytes`, `staged`), then one `type=step` per step (`n`, `kind`, `base`, `size`, `sha256`).
+   `bytes`, `staged`, `short_kib`, `package_bytes`, `restore_removed`), then one `type=step` per step (`n`, `kind`, `base`, `size`, `sha256`).
 
 ### The update result (`RUN_DIR/update-check`)
 
@@ -696,13 +725,16 @@ empty, readers ignore keys they don't know:
 | `at` | seconds since the epoch of this run |
 | `mode` | `manual`, `auto`, `check` |
 | `result` | `up-to-date` (`reason`: `current`, `candidate`, `staged`), `available` (check: an update is there), `staged` (this run staged it), `waiting` (`reason`: `metered`, `battery`, `kernel`: the base is received, the accepted kernel doesn't cover it; exit 8), `unavailable` (`reason`: `no-target`, `no-channel`; exit 11: no updates are published for this device), `skipped` (`reason`: `declined`, the base was dropped with `unstage` and `--auto` leaves it; else the base failed here before), `failed` |
-| `reason` | for `failed`: `signature`, `serial`, `wrong-channel`, `malformed`, `no-stream`, `sha256`, `size`, `receive`, `no-room`, `network`, `download`, `stage`, `system`, `no-jq`/`no-minisign`/`no-btrfs`/`no-downloader`, `no-target`, `no-keys`, … |
+| `reason` | for `failed`: `signature`, `serial`, `wrong-channel`, `malformed`, `no-stream`, `sha256`, `size`, `receive`, `no-room` (also when `stage` had too little), `packages` (`stage` exit 7: the added packages don't install on the new base), `network`, `download`, `stage`, `system`, `no-jq`/`no-minisign`/`no-btrfs`/`no-downloader`, `no-target`, `no-keys`, … |
 | `exit` | the exit code of a failed run, else `0` |
 | `target`, `channel`, `serial` | what the channel said |
 | `current` | the running deployment's base name |
 | `newest` | the channel's newest base |
 | `path`, `steps`, `bytes` | `none`, `local` (received already, only to stage), `deltas` or `full`; the number of streams; their total size |
 | `staged` | the base this run staged, else empty |
+| `short_kib` | KiB missing on userdata for the update (an estimate in a check; what the clean-up and the replay may give up is counted as free); `0`: enough; empty: not known |
+| `package_bytes` | about what the replay downloads on top of `bytes`: the added packages' download sizes |
+| `restore_removed` | when this run removed the previous deployment for room: the time it was last current, seconds since the epoch; else empty |
 
 ### The periodic job
 

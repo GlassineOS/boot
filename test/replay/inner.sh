@@ -1,7 +1,9 @@
 #!/bin/sh
 set -u
-W=/w; mkdir -p $W && mount -t tmpfs -o size=1g tmpfs $W
+W=/w; mkdir -p $W && mount -t tmpfs -o size=2g tmpfs $W
 G=/p/sbin/glassine-deploy
+export GLASSINE_DEPLOY_LAYER=$W/glassine-layer
+cc -O2 -o $GLASSINE_DEPLOY_LAYER /p/src/glassine-layer.c || { echo "FAIL glassine-layer does not build"; exit 1; }
 . /p/lib/glassine-state.sh
 . /p/lib/glassine-root.sh
 fails=0
@@ -13,7 +15,7 @@ loop() {
     losetup "$LOOP" "$1"
 }
 truncate -s 512M $W/sys.img; mkfs.btrfs -q $W/sys.img
-truncate -s 256M $W/ud.img; mke2fs -q -F -t ext4 $W/ud.img
+truncate -s 600M $W/ud.img; mke2fs -q -F -t ext4 $W/ud.img
 loop $W/sys.img; SD=$LOOP; loop $W/ud.img; UDEV=$LOOP
 mkdir -p $W/sysmnt $W/udmnt $W/run
 mount -t btrfs "$SD" $W/sysmnt && mount -t ext4 "$UDEV" $W/udmnt || { echo "FAIL cannot mount"; exit 1; }
@@ -133,6 +135,8 @@ echo recovery > $W/run/booted; rm -rf $R/var/cache/apk/*
 ok "not the booted deployment: the replay downloads into a writable cache and installs" "$G stage b2 --yes >$W/o 2>&1 && grep -q 'add tree' $W/o && [ -x $U/deployments/\$(st staged)/build/usr/bin/tree ] && nomnt"
 ok "not the booted deployment: no cache directory left in the new deployment, none mounted" "[ ! -e $U/deployments/\$(st staged)/apk-cache ] && ! grep -q 'apk-cache' /proc/mounts"
 clear_staged; echo c1 > $W/run/booted
+
+. /p/test/replay/room.sh
 
 umount $R/proc $R/dev $R; umount $S $W/udmnt; losetup -d $SD; losetup -d $UDEV; cd /; umount $W
 echo "$fails failed"
