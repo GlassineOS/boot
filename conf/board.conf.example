@@ -96,6 +96,9 @@ DEVICE_PART=
 # timeout resets the board: on the Note Air the PMIC's (/dev/watchdog0, its device
 # tree fixes the numbers), not the SoC's (in a test its bite left the board hung).
 WATCHDOGS=
+# Services a trial boot (glassine.trial=bare) does not run, besides glassine-first-start and
+# glassine-powerd: the ones that would mount or write userdata (OpenRC service names).
+TRIAL_MASK=
 
 # --- Roles -----------------------------------------------------------------
 # How the initramfs tells a normal boot from a boot of the test slot: an

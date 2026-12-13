@@ -48,6 +48,16 @@
 #                                   previous set for its limit (uefi, 010 FR-013)
 #   glassine-bootimg promote        finish a cut write, the verdict, a deferred install (glassine-bootimg-promote)
 set -u
+# A kexec trial boot (glassine.trial=, docs/boot.md "Trial boots") keeps nothing and
+# writes no boot or state record: promote is a no-op, only status and kernels read.
+trial_marker=${GLASSINE_TRIAL:-/run/glassine/trial}
+if [ -e "$trial_marker" ]; then
+    case "${1:-}" in
+    status|kernels) ;;
+    promote) echo "glassine-bootimg: trial boot: nothing promoted"; exit 0 ;;
+    *) echo "glassine-bootimg: refused: this is a trial boot (kexec): it keeps nothing; reboot into the normal system first" >&2; exit 75 ;;
+    esac
+fi
 ST=${GLASSINE_BI_STATE:-/var/lib/glassine-bootimg}
 BOARD=${GLASSINE_BI_BOARD:-/etc/glassine-bootimg/board.conf}
 TEST_DEV='' DEFAULT_DEV='' DEFAULT_ROLE_MATCH='' TEST_REBOOT_REASON=recovery
