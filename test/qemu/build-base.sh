@@ -5,7 +5,8 @@
 #   - the base is the outside one, received from /in/base.btrfs.zst with btrfs
 #     receive into bases/ (read-only, a received UUID, named by the stream), as
 #     glassine-deploy receive does on a device; nothing in it is changed
-#   - the modules of the harness's kernel are a modules/<release> subvolume
+#   - the modules of the harness's kernel are a modules/<release> subvolume, with a
+#     kernel.manifest that has no features (it covers every base's needs)
 #   - deployment d1 on it is the candidate (2 tries, no current yet), so the
 #     first boot is judged by the base's boot-success step
 #   - d1's own build layer (the layer below its upper, read-only once it
@@ -35,6 +36,9 @@ BD=$W/sys/bases/$B1
 btrfs subvolume show "$BD" | grep -q 'Received UUID:[[:space:]]*[0-9a-f]' || { echo "disk: $B1 has no received UUID" >&2; exit 1; }
 btrfs -q subvolume create $W/sys/modules/$KREL
 mkdir -p $W/m && tar -C $W/m -xf $OUT/modules.tar && cp -a $W/m/. $W/sys/modules/$KREL/ && rm -rf $W/m
+# the kernel's record, without a features value: it predates the feature table, so it covers every
+# base's needs (an outside base lists some; a missing record would count them all as not provided)
+printf 'format=1\nrelease=%s\n' "$KREL" > $W/sys/modules/$KREL/kernel.manifest
 btrfs property set -ts $W/sys/modules/$KREL ro true
 echo version=1 > $W/sys/state/format
 printf 'current=\nprevious=\ncandidate=d1\ntries=2\nstaged=\n' > $W/sys/state/deploy

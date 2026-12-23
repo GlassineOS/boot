@@ -1,19 +1,23 @@
 # Kernel artifacts: what a build hands to a device
 
-Status: **agreed design; partly implemented.** Built and host-tested, nothing run on a
-device ([specs/004](../specs/004-kernel-records/spec.md), phases 1 and 2): the kernel
-records, `glassine-bootimg` `install` (the `bootpart-test` hand-off), `status`, `cancel`,
+Status: **agreed design; partly implemented.** Built and host-tested
+([specs/004](../specs/004-kernel-records/spec.md), phases 1 and 2): the kernel
+records, `glassine-bootimg` `install`, `status`, `cancel`,
 `retry`, `accept`, `rollback`, the default-slot write, the interlocks with
 `glassine-deploy` and `glassine-hibernate`, the trial in the initramfs, and `promote`
-(finishing a cut write, `requested`, the verdict, a deferred install), and the `uefi`
-hand-off ([boot-partition.md](boot-partition.md), `test/bootpart`), `glassine-deploy
-receive --boot` and the `boot/` part of `bases remove` (`test/deploy`, `test/root`). Not
-built: the `blocklist` hand-off, the removal of unused modules by `bases remove`, the
-feature table (`conf/kernel-features`; until it exists,
-`provides`, `features` and `needs` are empty, so rule 1 passes), and everything under
-"Not covered here". It builds on
-`glassine-deploy`'s `receive --modules`, `stage` and `bases remove`. Kernel updates stay
-paused on a device until its hand-off (below) exists. Once implemented, `images` builds to
+(finishing a cut write, `requested`, the verdict, a deferred install), the `uefi`
+hand-off ([boot-partition.md](boot-partition.md), `test/bootpart`), the `blocklist`
+hand-off ([blocklist.md](blocklist.md), `lib/glassine-blocklist`), `glassine-deploy
+receive --boot`, the `boot/` part of `bases remove` and the removal of unused module sets
+(`test/deploy`, `test/root`), and the device data seed on `DEVICE_PART` with the firmware
+bind ([boot.md](boot.md)). Run on a device: the `blocklist` hand-off on the Note Air
+(2026-12-10: a candidate tried and accepted; the broken-kernel cases are hub#57). Also
+built: the feature table (`conf/kernel-features`, `lib/glassine-kernel-features`, hub#108),
+the coverage check in `install` and exit 8 for an uncovered deployment in `select`,
+`rollback`, `stage` and `reset` (`test/features`, `test/bootimg`, `test/deploy`). Not
+built: everything under "Not covered here". It builds on
+`glassine-deploy`'s `receive --modules`, `stage` and `bases remove`. A device takes kernel
+updates only through its hand-off (below). Once implemented, `images` builds to
 this page and the tools here consume it. Changes go through this repository
 first ([constitution](../.specify/memory/constitution.md), principle IV).
 
@@ -392,7 +396,7 @@ state/bootimg/<id>.manifest  its record (below)
 | `failed`, `failed_img` | the last candidate that failed, and `reason` in its image record |
 | `deferred` | a release waiting for its install: it arrived during a trial, or while a deployment was a candidate or staged |
 | `deferred_dtb`, `deferred_initramfs` | the device tree (`<device>@<id>`) and initramfs (`<commit12>@<id>`) that deferred install was checked with, and installs with |
-| `requested` | the `candidate_img` that `reboot-test` asked the bootloader for; cleared at the next boot. A boot that isn't the candidate's while `tries=1` means the trial never started: the candidate is failed, with the hand-off's reason |
+| `requested` | the `candidate_img` that `reboot-test` asked for (the bootloader, or the loader's request); cleared at the next boot. A boot that isn't the candidate's while `tries=1` means the trial never started: the candidate is failed, with the hand-off's reason |
 | `writing`, `writing_op` | the image a command is writing to the default slot, and which command (`accept`, `rollback` or `repair`); set before the write, cleared after the state write that completes it. A boot of that image is a finishing boot (below) |
 
 Per image, in `state/bootimg/<id>.manifest`: `release`, `size`, `sha256`, `staged` (UTC),
@@ -495,7 +499,7 @@ tree or initramfs for the running kernel).
 | Value | How | Boards |
 |---|---|---|
 | `bootpart-test` | the candidate's image written to a one-shot test slot, the default slot written on accept (today's `glassine-bootimg`) | boards with a spare slot; never the recovery partition (`install` refuses a `TEST_DEV` named `recovery`) |
-| `blocklist` | a cold boot of a kernel file whose storage blocks the bootloader reads | the Note Air (planned; [blocklist.md](blocklist.md), [hub#53](https://github.com/GlassineOS/hub/issues/53)) |
+| `blocklist` | a cold boot of a kernel file whose storage blocks the bootloader reads: the candidate is the loader's trial, a `request=trial` in the loader record, and the loader answers its parent bootloader with `set:<id>`; the default slot written on accept | the Note Air (planned; [blocklist.md](blocklist.md), [hub#53](https://github.com/GlassineOS/hub/issues/53)) |
 | `uefi` | the candidate's kernel set written to the boot partition next to the default set, a one-shot request in the loader record, the default set changed by one write of that record ([boot-partition.md](boot-partition.md)) | a PC that starts from UEFI ([010](../specs/010-uefi-deployments/spec.md)) |
 | `kexec`, `hardboot` | from a minimal loader / a warm reset into a staged image | not specified here |
 | empty | none: `install` refuses ("kernel updates are paused") | the Note Air today |
@@ -576,6 +580,16 @@ dropped one is never reused, and `features` only counts additions. The checks co
 names, never versions: a name the older side's table doesn't know counts as not provided.
 So a kernel and a base built with different table versions still compare.
 
+**The table's format** is one line per feature, after `features=<N>`: `NAME OPTION=VALUE
+[OPTION=VALUE ...]`. `OPTION` is a kernel config option (`CONFIG_...`), `VALUE` is `y`
+(built in), `m` (a module) or `y|m`; every condition on the line must hold in the `.config`,
+and an option the `.config` doesn't set holds no value. Blank lines and `#` comments are
+ignored. `lib/glassine-kernel-features derive TABLE CONFIG` prints the manifest's
+`provides=` (names in table order) and `features=` lines, `check TABLE` validates the
+table; `images` runs `derive` on the final `.config`. A base's `needs` are names from the
+same table, which `images` takes from the stages of the base's chain, and its
+`features` is the table version of the initramfs build in the same image.
+
 ## Which combinations boot
 
 A boot image is **valid** when:
@@ -590,6 +604,12 @@ what proves the pair. The build pairs them from one kernel commit.
 
 A kernel **covers** a deployment when its `provides` covers the base's `needs` and its
 subvolume is on the system partition.
+
+A kernel manifest with no `features=` value (absent, or empty as `images` wrote it before
+the table existed) **predates the table**: what it provides is unknown, so it counts as
+covering every base, in `glassine-deploy` and in `glassine-bootimg install` alike. Only a
+manifest with `features=N` can fail to cover, by a `provides` that lacks a name the base
+needs. A kernel manifest that is missing altogether covers nothing that needs a feature.
 
 Checked by:
 

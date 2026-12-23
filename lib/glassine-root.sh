@@ -85,6 +85,40 @@ gr_modules() {
     return 0
 }
 
+# gr_machine_id SYSMNT MERGED: a /etc/machine-id that is the copy of a base on the
+# system partition is that base's, not the installation's own (older bases shipped a
+# filled one): replaced once by a new ID (the kernel's random UUID, 32 hex digits) in
+# MERGED (the writable overlay), before anything reads it; so is a
+# /var/lib/dbus/machine-id file holding the same ID. The new ID differs from every
+# base's copy, so it is never touched again; an ID the device made itself, or a base
+# without one, is left alone. All bases present are compared, so a device that moved
+# on to a base with an empty copy is still found while the older base is kept.
+# Never fails the boot.
+gr_machine_id() {
+    [ -s "$2/etc/machine-id" ] || return 0
+    _gr_mb=''
+    for _gr_m in "$1"/bases/*/etc/machine-id; do
+        [ -s "$_gr_m" ] && cmp -s "$_gr_m" "$2/etc/machine-id" && { _gr_mb=$_gr_m; break; }
+    done
+    [ -n "$_gr_mb" ] || return 0
+    _gr_mn=$(tr -d - < /proc/sys/kernel/random/uuid 2>/dev/null)
+    case $_gr_mn in
+        *[!0-9a-f]*|'') _gr_mn='' ;;
+    esac
+    [ ${#_gr_mn} = 32 ] || { gr_log "machine-id: it is the copy of a base, not replaced (no random ID)"; return 0; }
+    _gr_md=$2/var/lib/dbus/machine-id
+    if [ -f "$_gr_md" ] && [ ! -L "$_gr_md" ] && cmp -s "$_gr_md" "$2/etc/machine-id"; then
+        { echo "$_gr_mn" > "$_gr_md.new" && mv "$_gr_md.new" "$_gr_md"; } 2>/dev/null || rm -f "$_gr_md.new"
+    fi
+    if echo "$_gr_mn" > "$2/etc/machine-id.new" && chmod 0444 "$2/etc/machine-id.new" && mv "$2/etc/machine-id.new" "$2/etc/machine-id"; then
+        gr_log "machine-id: it was the copy of a base ($_gr_mb): replaced by a new one for this installation"
+    else
+        rm -f "$2/etc/machine-id.new"
+        gr_log "machine-id: it is the copy of a base and could not be replaced"
+    fi
+    return 0
+}
+
 # gr_assemble SYSMNT UDDIR ID NEWROOT [KREL]: the deployment's root, locked, at
 # NEWROOT. SYSMNT = the system partition's top level, UDDIR = <userdata>/<prefix>.
 # The merged overlay itself is kept at NEWROOT.rw (moved along by the caller,
@@ -94,6 +128,7 @@ gr_assemble() {
     [ -r "$_gr_d/meta" ] || { echo "glassine-root: no deployment $3" >&2; return 1; }
     _gr_l=$(gr_lowers "$1" "$_gr_d") || { echo "glassine-root: $3: its base is missing" >&2; return 1; }
     gr_mount_overlay "$4.rw" "$_gr_l" "$_gr_d/switch" "$_gr_d/work" || return 1
+    gr_machine_id "$1" "$4.rw"
     gr_bind_locked "$4.rw" "$4" || { gr_umount "$4"; return 1; }
     [ -z "${5:-}" ] || gr_modules "$1" "$4" "$5" || gr_log "no modules for $5 (booting without)"
     return 0
@@ -105,6 +140,7 @@ gr_assemble_bare() {
     [ -d "$1/bases/$2" ] || return 1
     mkdir -p "$3.tmp" && mount -t tmpfs -o mode=0755 tmpfs "$3.tmp" || return 1
     gr_mount_overlay "$3.rw" "$1/bases/$2" "$3.tmp/upper" "$3.tmp/work" || return 1
+    gr_machine_id "$1" "$3.rw"
     gr_bind_locked "$3.rw" "$3" || return 1
     [ -z "${4:-}" ] || gr_modules "$1" "$3" "$4" || gr_log "no modules for $4 (booting without)"
     return 0

@@ -7,7 +7,7 @@ SYSCONFDIR ?= /etc
 CC ?= cc
 CFLAGS ?= -Os -Wall
 
-all: glassine-reboot glassine-slot
+all: glassine-reboot glassine-slot glassine-layer
 
 glassine-reboot: src/glassine-reboot.c
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
@@ -15,11 +15,14 @@ glassine-reboot: src/glassine-reboot.c
 glassine-slot: src/glassine-slot.c
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
 
+glassine-layer: src/glassine-layer.c
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
+
 initramfs: initramfs.cpio.gz
 initramfs.cpio.gz: initramfs/init initramfs/soft build-initramfs.sh lib/glassine-state.sh lib/glassine-root.sh lib/glassine-watchdog.sh
 	sh build-initramfs.sh $@
 
-install: glassine-reboot glassine-slot
+install: glassine-reboot glassine-slot glassine-layer
 	install -Dm755 sbin/glassine-bootimg $(DESTDIR)$(PREFIX)/sbin/glassine-bootimg
 	install -Dm755 sbin/glassine-deploy $(DESTDIR)$(PREFIX)/sbin/glassine-deploy
 	install -Dm644 conf/migrate.d/glassine-deploy.list $(DESTDIR)$(PREFIX)/share/glassine/migrate.d/glassine-deploy.list
@@ -40,6 +43,8 @@ install: glassine-reboot glassine-slot
 	install -Dm755 sbin/glassine-splash-store $(DESTDIR)$(PREFIX)/sbin/glassine-splash-store
 	install -Dm755 sbin/glassine-loader-update $(DESTDIR)$(PREFIX)/sbin/glassine-loader-update
 	install -Dm755 openrc/glassine-deploy-accept $(DESTDIR)$(SYSCONFDIR)/init.d/glassine-deploy-accept
+	install -Dm755 sbin/glassine-update-check $(DESTDIR)$(PREFIX)/sbin/glassine-update-check
+	install -Dm755 openrc/glassine-update-check $(DESTDIR)$(SYSCONFDIR)/init.d/glassine-update-check
 	install -Dm644 lib/glassine-state.sh $(DESTDIR)$(PREFIX)/lib/glassine-boot/glassine-state.sh
 	install -Dm644 lib/glassine-root.sh $(DESTDIR)$(PREFIX)/lib/glassine-boot/glassine-root.sh
 	install -Dm644 lib/glassine-accounts.sh $(DESTDIR)$(PREFIX)/lib/glassine-boot/glassine-accounts.sh
@@ -76,10 +81,12 @@ check:
 	sh test/restart/test.sh
 	sh test/firststart/test.sh
 	sh test/replay/test.sh
+	sh test/update/test.sh
 	sh test/slot/test.sh
 	sh test/blocklist/test.sh
 	sh test/bootpart/test.sh
 	sh test/bootraw/test.sh
+	sh test/features/test.sh
 	sh test/seed/test.sh
 	sh test/devmode/test.sh
 	sh test/reboot/test.sh
@@ -87,6 +94,6 @@ check:
 	sh test/trial/test.sh
 
 clean:
-	rm -f glassine-reboot glassine-slot initramfs.cpio.gz
+	rm -f glassine-reboot glassine-slot glassine-layer initramfs.cpio.gz
 
 .PHONY: all initramfs install check clean

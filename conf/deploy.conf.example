@@ -65,6 +65,11 @@ ACCEPT_HEALTH_DIR=/etc/glassine-bootimg/health.d
 # Dual-boot boards: the same healthy boot marks the booted bootloader slot
 # successful through glassine-slot (empty = off, e.g. a board without A/B).
 SLOT_TOOL=
+# The slot this device's GlassineOS lives in (a or b; empty = off, needs SLOT_TOOL):
+# an accepted start on that slot while the bootloader's next slot is the other one
+# (a stray set-active: the loader still started this system) pins it again with
+# glassine-slot set-active <slot> --successful. No write when the GPT names it already.
+SLOT_PIN=
 
 # Hibernation (glassine-hibernate): the swap file's size in MiB (empty = half
 # the RAM), the free space setup leaves on userdata, and the board's hook
@@ -73,3 +78,11 @@ SLOT_TOOL=
 HIBERNATE_SIZE_MB=
 HIBERNATE_RESERVE_MB=512
 HIBERNATE_HOOKS=/etc/glassine/hibernate.d
+
+# System updates (glassine-deploy update, specs/014-base-updates). The channel is
+# <UPDATE_BASE_URL>/channel/<target>/<UPDATE_CHANNEL>/channel.json with channel.json.minisig
+# beside it; <target> is /usr/share/glassine/target of the running base. UPDATE_CHANNEL_URL
+# replaces the whole channel.json URL (tests, a mirror). Defaults:
+#UPDATE_CHANNEL=stable
+#UPDATE_BASE_URL=https://glassineos.github.io/images
+#UPDATE_CHANNEL_URL=

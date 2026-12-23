@@ -23,7 +23,7 @@ image):
 | `HANDOFF` | empty | how a new kernel reaches the bootloader in the deployments layout: `bootpart-test`, `blocklist` (no board sets it yet: [blocklist.md](blocklist.md#board-keys)), `uefi` (a PC: [boot-partition.md](boot-partition.md)), empty = kernel updates paused ([kernel-artifacts.md](kernel-artifacts.md)) |
 | `BOOT_FORM` | empty | where the loader record is: empty, the FAT boot partition with `HANDOFF=uefi` and none otherwise; `raw`, the raw boot partition of a machine whose parent bootloader starts the loader ([boot-partition.md](boot-partition.md#the-running-systems-writer), specs/012); never with `HANDOFF=uefi` |
 | `BOOT_PART` | `glassine-boot` | the GPT name of the boot partition |
-| `BLOCKLIST_RECORD_PART`, `BLOCKLIST_REBOOT_REASON`, `BLOCKLIST_ABL_PART`, `BLOCKLIST_ABL_SHA256` | — | the `blocklist` hand-off ([blocklist.md](blocklist.md#board-keys)) |
+| `BLOCKLIST_RECORD_PART`, `BLOCKLIST_ABL_PART`, `BLOCKLIST_ABL_SHA256` | — | the `blocklist` hand-off, which also needs `BOOT_FORM=raw` ([blocklist.md](blocklist.md#board-keys)) |
 | `DEVICE` | — | the device name of the board's device trees (`<device>@<id>`), for `glassine-bootimg install` |
 | `DEVMODE_ADDR`, `DEVMODE_NETMASK`, `DEVMODE_DHCP_START`, `DEVMODE_DHCP_END`, `USB_VENDOR`, `USB_PRODUCT`, `USB_MANUFACTURER` | — | developer mode (`glassine.devmode=usb` only): the USB network's address and developer range, in the initramfs (telnet, HTTP) and in the booted system (`glassine-devmode`: SSH with the developer folder's keys; README, "Developer mode") |
 | `WATCHDOGS` | `/dev/watchdog:20` | the hardware watchdogs, `DEVICE:SECONDS` space-separated: the initramfs starts a busybox watchdog daemon for each (petting every 5 s; a device whose driver still probes gets 3 s); the soft restart (`glassine-restart`, `soft`) and the hibernation step keep or stop every one of them (`lib/glassine-watchdog.sh`) |
@@ -415,6 +415,35 @@ successful by its own system.
 | `set-active a\|b [--successful]` | ABL's own `set_active` on its attributes: the slot gets priority 3, 7 tries, not successful; the other keeps its state with priority 2. `--successful`: marked successful at once, for a system that can't mark itself. Only on the layout below |
 | `mark-successful [a\|b]` | the booted slot (default) works: successful, no tries counted (tries back to 7); no write when it already is |
 | `reset-tries [a\|b]` | not successful again with 7 tries: after a kernel update in that slot |
+
+`set-active` makes a slot the parent's default **permanently**. Where the loader runs only on
+one slot (the dual-boot Note Air: the loader on slot B), switching to the other slot's system
+this way takes the loader, the start menu and the recovery hand-over out of every later
+start; a restart into the other system once is `reboot other:android`
+(`glassine-reboot-clean`, a loader request; [handback.md](handback.md#the-other-system)).
+
+**Floor and baseline, and the re-pin (the Note Air under ABL v3.6).** The ABL starts the
+GlassineOS loader on **every** normal start, whichever slot the GPT names active, and
+never writes the GPT on that path. The loader's answer decides: GlassineOS (the
+**baseline** answer, or a kernel set) is slot B, held in RAM for that start when the GPT
+names A; Android once is slot A; no valid answer (no loader, a broken loader region) is the
+GPT's active slot as without the loader, the **floor**. So a stray `glassine-slot
+set-active a` still boots GlassineOS, but the GPT keeps naming A: that is what the floor
+boots if the loader is ever missing. To keep the floor pointing at GlassineOS, an accepted
+start on slot B re-pins it: `glassine-deploy-accept` runs `glassine-slot set-active b
+--successful` when `booted=b` and `next` is not `b` (`SLOT_TOOL` and `SLOT_PIN=b` in
+deploy.conf, [deployments.md](deployments.md#accepting-a-candidate)); nothing is written when the GPT
+names B already, and never on a start that is not healthy and accepted. The ABL passes the
+GPT's active slot to the loader as the informative load-option word
+`glassine.active_slot=a|b|-` ([handback.md](handback.md#starting-the-loader-the-parents-side)); loaders ignore
+words they don't know.
+
+With no `--disk` the tool finds the disk of
+`boot_a` through `/dev/block/by-name/boot_a` (or `/dev/disk/by-partlabel/boot_a`), takes
+that partition's parent from sysfs and opens the disk node in `/dev/<disk>`, then in
+`/dev/block/<disk>` (a recovery's device manager has only the second), then
+`/dev/block/<major>:<minor>`, each accepted only when it is a block device with the
+disk's own major and minor.
 
 ABL's `set_active` does more than the attributes when the slot changes: it swaps
 the partition type GUIDs of each `_a`/`_b` pair, and on UFS it switches the boot LUN.

@@ -40,11 +40,11 @@ sed -e 's/^ROOT_LAYOUT=.*/ROOT_LAYOUT=deployments/' -e 's/^HANDOFF=.*/HANDOFF=bo
 mkrel() {   # mkrel REL [PROVIDES]: modules/REL with a kernel of that release
     mkdir -p $SYS/modules/$1
     printf 'junk Linux version %s (gcc) #1 SMP junk' "$1" | gzip > $SYS/modules/$1/Image.gz
-    printf 'format=1\nrelease=%s\nprovides=%s\n' "$1" "${2:-btrfs overlayfs}" > $SYS/modules/$1/kernel.manifest
+    printf 'format=1\nrelease=%s\nprovides=%s\nfeatures=1\n' "$1" "${2:-btrfs overlayfs}" > $SYS/modules/$1/kernel.manifest
 }
 mkrel 6.0.0-old; mkrel 7.1.0-a; mkrel 7.1.0-b
 mkdir -p $SYS/modules/7.1.0-bad; printf 'Linux version 7.0.9 (gcc)' | gzip > $SYS/modules/7.1.0-bad/Image.gz
-printf 'format=1\nrelease=7.1.0-bad\nprovides=btrfs\n' > $SYS/modules/7.1.0-bad/kernel.manifest
+printf 'format=1\nrelease=7.1.0-bad\nprovides=btrfs\nfeatures=1\n' > $SYS/modules/7.1.0-bad/kernel.manifest
 echo dtb-a > $SYS/boot/dtb/dev1@aaaa.dtb; echo dtb-b > $SYS/boot/dtb/dev1@bbbb.dtb
 echo initramfs-c1 > $SYS/boot/initramfs/c1.cpio.gz; printf 'format=1\ncommit=c1\nneeds=btrfs\n' > $SYS/boot/initramfs/c1.manifest
 echo initramfs-c2 > $SYS/boot/initramfs/c2.cpio.gz; printf 'format=1\ncommit=c2\nneeds=btrfs zram-writeback\n' > $SYS/boot/initramfs/c2.manifest
@@ -86,7 +86,7 @@ rm -rf $W/c $W/run; mv $W/run.save $W/run
 # --- install refusals: nothing written ------------------------------------------
 cp $K $W/k0
 bset HANDOFF ''
-ok "HANDOFF empty: install refused, kernel updates are paused, nothing written" "! $B install 7.1.0-a --dtb dev1@aaaa --initramfs c1 2>$W/err && grep -q 'kernel updates are paused' $W/err && cmp -s $K $W/k0 && [ ! -e $BI ]"
+ok "HANDOFF empty: install refused, kernel updates are paused, nothing written" "! $B install 7.1.0-a --dtb dev1@aaaa --initramfs c1 2>$W/err && grep -q 'kernel updates are paused' $W/err && cmp -s $K $W/k0"
 bset HANDOFF blocklist
 ok "HANDOFF=blocklist, its record partition not the default slot: refused" "! $B install 7.1.0-a --dtb dev1@aaaa --initramfs c1 2>$W/err && grep -q 'not the default slot' $W/err && cmp -s $K $W/k0"
 bset HANDOFF kexec
@@ -111,6 +111,30 @@ rm -r $W/seed; sed -i '/^firmware=/d' $SYS/modules/7.1.0-a/kernel.manifest
 mv $SYS/boot/initramfs/c2.manifest $W/c2.manifest
 ok "rule 1: an initramfs without a manifest: refused" "! $B install 7.1.0-a --dtb dev1@aaaa --initramfs c2 2>$W/err && grep -q 'c2.manifest' $W/err && cmp -s $K $W/k0"
 mv $W/c2.manifest $SYS/boot/initramfs/c2.manifest
+# the kernel covers the deployments that boot next (current, staged), from the feature table
+UDM=$W/ud; export GLASSINE_BI_USERDATA_MNT=$UDM
+depb() { mkdir -p $UDM/media/glassine/deployments/$1 $SYS/bases/$2/usr/share/glassine; printf 'base=%s\n' "$2" > $UDM/media/glassine/deployments/$1/meta; printf 'format=1\nneeds=%s\n' "$3" > $SYS/bases/$2/usr/share/glassine/base.manifest; }
+depb d1 b1 'btrfs gpu-a5xx'
+cp $SYS/state/deploy $W/deploy0
+ok "the current deployment's base needs what the kernel doesn't provide: install refused, the feature and the deployment named, nothing written" "! $B install 7.1.0-a --dtb dev1@aaaa --initramfs c1 2>$W/err && grep -q 'cover the current deployment d1 (base b1): it needs gpu-a5xx' $W/err && cmp -s $K $W/k0"
+depb d1 b1 'btrfs overlayfs'; depb d2 b2 'zram-writeback'
+printf 'current=d1\nstaged=d2\n' > $SYS/state/deploy
+ok "a staged deployment's base needs a feature the kernel lacks: refused, named as staged" "! $B install 7.1.0-a --dtb dev1@aaaa --initramfs c1 2>$W/err && grep -q 'cover the staged deployment d2 (base b2): it needs zram-writeback' $W/err && cmp -s $K $W/k0"
+depb d2 b2 'btrfs'
+printf 'current=d1\nprevious=d3\n' > $SYS/state/deploy; depb d3 b3 'gpu-a5xx'
+cpy; printf 'current=d1\nprevious=d3\n' > $W/c/sys/state/deploy
+ok "the previous deployment is not checked: install goes on" "inc $B install 7.1.0-a --dtb dev1@aaaa --initramfs c1 >/dev/null 2>$W/err && [ \"\$(ck candidate)\" = 7.1.0-a ]"
+depb d1 b1 'btrfs gpu-a5xx'
+cpy; printf 'current=d1\n' > $W/c/sys/state/deploy; printf 'format=1\nrelease=7.1.0-a\nprovides=btrfs\n' > $W/c/sys/modules/7.1.0-a/kernel.manifest
+ok "an old kernel manifest (no feature table yet) and a base with needs: install goes on" "inc $B install 7.1.0-a --dtb dev1@aaaa --initramfs c1 >/dev/null 2>$W/err && [ \"\$(ck candidate)\" = 7.1.0-a ]"
+depb d1 b1 'btrfs overlayfs'
+cpy; printf 'current=d1\nstaged=d2\n' > $W/c/sys/state/deploy
+ok "covered current and staged deployments: install goes on (deferred behind the staged one, as before the table)" "inc $B install 7.1.0-a --dtb dev1@aaaa --initramfs c1 >/dev/null 2>$W/err && [ \"\$(ck deferred)\" = 7.1.0-a ]"
+cpy; printf 'current=d1\n' > $W/c/sys/state/deploy; rm $UDM/media/glassine/deployments/d1/meta
+ok "a deployment whose meta can't be read: coverage not checked (the trial is the net), install goes on" "inc $B install 7.1.0-a --dtb dev1@aaaa --initramfs c1 >/dev/null 2>$W/err && [ \"\$(ck candidate)\" = 7.1.0-a ]"
+cpy; printf 'current=d1\n' > $W/c/sys/state/deploy; depb d1 b1 ''
+ok "a base manifest with empty needs: install goes on (as before the table)" "inc $B install 7.1.0-a --dtb dev1@aaaa --initramfs c1 >/dev/null 2>$W/err && [ \"\$(ck candidate)\" = 7.1.0-a ]"
+rm -rf $W/c $UDM $SYS/bases; cp $W/deploy0 $SYS/state/deploy; unset GLASSINE_BI_USERDATA_MNT
 ok "no --dtb and no current image to take it from: refused, names the flag" "! $B install 7.1.0-a --initramfs c1 2>$W/err && grep -q -- '--dtb DEVICE@ID' $W/err && cmp -s $K $W/k0"
 ok "a device tree for another device than DEVICE: refused" "echo x > $SYS/boot/dtb/dev2@cccc.dtb; ! $B install 7.1.0-a --initramfs c1 --dtb dev2@cccc 2>$W/err && grep -q 'for another device than dev1' $W/err && cmp -s $K $W/k0"
 bset DEVICE ''

@@ -188,6 +188,32 @@ lines that are not absolute or that contain `..`. A switch copies each listed pa
 the old deployment into the new one's switch layer, keeping modes and owners (`cp -a`;
 parent directories get the source's mode and owner).
 
+### The machine ID
+
+`/etc/machine-id` is per installation. A base ships it empty (the `images` build
+checks that) and the base's `machine-id` boot service creates it on the first start of
+a deployment; it then lives in that deployment's upper, and the base's migrate list
+carries it into every later deployment, so it survives updates, rollback and the reset
+that keeps settings.
+
+Older bases shipped a filled one, so installed devices may share the base's ID. When
+the initramfs assembles a deployment (`gr_assemble`, and the bare boot), before anything
+reads `/etc`, it compares the merged `/etc/machine-id` with the copy in each base on the
+system partition (`bases/*/etc/machine-id`, non-empty ones). If they are equal, the ID
+is the base's, not the installation's own: it is replaced once by a new random ID
+(32 hex digits, written through the writable overlay, so it lands in the deployment's
+upper; a `/var/lib/dbus/machine-id` file holding the same ID is rewritten too) and the
+kernel log says `machine-id: it was the copy of a base`. The new ID differs from every
+base's copy, so later boots and later deployments (which carry it) never touch it. An
+ID the device made itself, or any ID where the base has none, is never touched; a write
+that fails is logged and the boot goes on with the old ID.
+
+All bases present are compared, not only the deployment's own, so a device that moved
+on to a base with an empty copy is still found while the base that had the ID is kept.
+Once that base is gone and the device never booted a fixed initramfs in between, the
+shared ID can no longer be told from its own; that window is the cost of not keeping
+a list of old IDs.
+
 ## `glassine-deploy`
 
 ```
@@ -204,12 +230,14 @@ glassine-deploy receive FILE --boot [--sha256 HEX] [--discard-hibernation]
 glassine-deploy bases [--porcelain]
 glassine-deploy bases remove BASE [--yes] [--discard-hibernation]
 glassine-deploy remove ID [--yes] [--discard-hibernation]
+glassine-deploy unstage [--yes] [--discard-hibernation]
 glassine-deploy pin ID [--discard-hibernation]
 glassine-deploy unpin ID [--discard-hibernation]
 glassine-deploy packages [ID] [--porcelain]
 glassine-deploy switch [--discard-hibernation]
 glassine-deploy accept ID
 glassine-deploy publish
+glassine-deploy update [--check] [--porcelain] [--yes] [--auto] [--record]
 glassine-deploy init POOL_MOUNT [--install-marker]
 ```
 
@@ -219,19 +247,21 @@ glassine-deploy init POOL_MOUNT [--install-marker]
 | `list` | one record per deployment: id, state (`current`, `candidate`, `staged`, `previous`, `failed`, `kept`), base, kernel, created, size, `current_until`, `pinned=yes\|no` |
 | `pin ID`, `unpin ID` | set and clear `pinned=1` in the deployment's meta, with the state lock, in one atomic write. Any deployment can be pinned; a pinned one is never removed by a clean-up (a replaced staged one included) and `remove` refuses it. |
 | `select ID` | ID becomes the candidate with 2 tries; selecting current cancels a candidate. Never makes an untried deployment current. |
-| `rollback` | `select` previous |
+| `rollback` | `select` previous. When it is on another base, the current base is recorded as declined (`state/update`'s `declined=`, unless one is there): `update --auto` doesn't prepare it again ([System updates](#system-updates)) |
 | `hibernate-invalidate` | turns a hibernate image back into a plain swap file (that session is lost) |
 | `reset` | stages a new, empty deployment on current's base (`carry=migrate`; `--full`: `carry=none`). A new reset replaces a staged one. `--now` switches at once (for the recovery). Neither touches home, Flatpak's data or the developer folder (`home/`, `flatpak/`, `devmode/` above). |
 | `stage BASE` | like `reset`, on another base under `bases/` (a base update): `kind=update`, `carry=migrate`. Refuses a base that is not there or has no `/etc/passwd`. Before the replay it checks the free space on userdata (below); too little is exit 5, nothing staged. With no current deployment (the first start, or after userdata was formatted) it stages the first deployment: only with `--no-replay` (refused otherwise), `kind=install`, `carry=none`. |
 | `stage BASE` flags | `--no-replay` the bare base, `--without NAME` (repeatable) leaves NAME's change out (an added package, or the removal of the base's entry when the user changed it), `--accept-downgrades` takes lower versions (below the running deployment's or below the new base's). Exit 7: the replay needs one of these; nothing staged. An exact pin (`name=version`) that the new base has or exceeds is not replayed: the base's version and its own entry take over (said). |
 | `receive FILE\|-` | `btrfs receive` of a send stream (full, or incremental onto a received base; `.zst` decompressed by its name) into `bases/` (`--modules`: `modules/`). Kept only if it is one read-only subvolume with a received UUID and a valid name; a cut stream, a name that exists or a missing parent leaves nothing. `--sha256` checks the file first. Into `bases/` it makes room by itself ([Unused bases](#unused-bases)); a stream that still doesn't fit is exit 5, with the space needed and free. Needs btrfs-progs (and zstd for `.zst`), see [Tools](#tools-each-command-needs). |
 | `receive FILE --boot` | a device tree (`<device>@<id>.dtb`) or an initramfs (`<commit12>@<id>.cpio.gz`) with its manifest beside it into `boot/dtb/` or `boot/initramfs/`, its identity checked, written power-cut safe; an existing name with the same bytes is a no-op, with other bytes refused ([kernel-artifacts.md](kernel-artifacts.md#on-the-system-partition)). No btrfs-progs needed. |
-| `packages [ID]` | how a deployment's packages (current by default) differ from its base's, derived each time (no bookkeeping): world entries `added` and `removed` (constraints and tags as written), packages installed in another version: `raised`/`lowered` (`apk version -t`; `changed` where apk is missing). A deployment that is not running needs userdata mounted. The replay input of a later base. |
+| `packages [ID]` | how a deployment's packages (current by default) differ from its base's, derived each time (no bookkeeping): world entries `added` and `removed` (constraints and tags as written; an entry the base has installed already, e.g. as a dependency, is not `added`, matched by its name part; it stays in the world and is replayed), packages installed in another version: `raised`/`lowered` (`apk version -t`; `changed` where apk is missing). A deployment that is not running needs userdata mounted. The replay input of a later base. |
 | `bases` | one record per subvolume under `bases/` and `modules/`: a base with the deployments whose meta names it, a module set with the kernels that use it ([Unused module sets](#unused-module-sets)): their roles, empty when none, `unknown` when none is named and the kernels can't all be told (said on stderr) |
 | `bases remove BASE` | deletes the subvolume and waits until its space is back. For a base some deployment still uses; the unused ones go by themselves ([Unused bases](#unused-bases)). Refuses the base of the booted, current, candidate or staged deployment. Other deployments on it stay on userdata but can no longer be selected (`list` shows `base_present=no`); it asks first (`--yes`), naming them and a lost rollback. Then it removes the `boot/` files no kernel record names ([kernel-artifacts.md](kernel-artifacts.md#on-the-system-partition)). Module sets go by themselves ([Unused module sets](#unused-module-sets)). |
 | `switch` | for a staged deployment: clears its switch layer, carries the migrate list from current (unless `carry=none`), merges the accounts (below), syncs, then sets `candidate=<id> tries=2 staged=`, then the clean-up, the unused bases and the unused module sets. Interrupted = nothing selected, redone in full next time. |
 | `publish` | the loader record's deployment list (`deploys`, `deployN`: previous, candidate, failed, kept; boot-partition.md) written through `glassine-loader-mark deploys` where the board has a loader record, only when it differs. Run by every command that changes the deployments (select, switch, accept, remove, stage) and by the boot-success service on a start that accepts nothing; never fails the command. |
 | `accept ID` | the boot-success service's step: the booted candidate becomes current, the old current becomes previous, then (where userdata is mounted) the old current's meta gets `current_until`, the clean-up, the unused bases and the unused module sets (where userdata is mounted already). Refuses a non-candidate; accepting current is a no-op. |
+| `update` | the system update ([System updates](#system-updates)): fetches the signed channel, downloads what leads from the newest received base of the chain to its newest base, receives each step, stages the result (`stage`, replay as today). Never restarts. |
+| `unstage` | drops the staged deployment (under the state lock): clears `staged=`, deletes its layers the way `remove` does (a pinned one is kept), then the unused bases and module sets. Asks first (`--yes`). Nothing staged: says so, exit 0. Refuses while hibernated (exit 4), like every writer. Writes its base to `state/update` as `declined=`: `update --auto` leaves that base alone ([System updates](#system-updates)). |
 | `init POOL_MOUNT` | lays out an empty btrfs that the caller made and mounted (the image builder, for the pool image an installer writes to the system partition): `bases/`, `modules/`, `state/` with `deploy` and `kernel` naming nothing, `.lock`; `--install-marker` adds `state/install`. `state/format` is written last, so a cut `init` reads as not migrated. Refuses a path that is not a mount point, a file system other than btrfs, a subvolume mount (not the top level) and a pool that is not empty. Needs no `deploy.conf` (`GLASSINE_DEPLOY_CONF=/dev/null` on a build host) and no btrfs-progs. The caller then receives the base and the kernel's modules into it. |
 | `restart` | restarts: soft where the rules allow, else cold ([Restart](#restart)). `--check` reports which and why, writing nothing (exit 0 soft, 9 cold); `--soft` restarts only soft (exit 9 otherwise, nothing stopped); `--cold` always cold; `--once ID` starts ID for the incoming session only, by a soft restart. `--restart` on `select`, `rollback`, `reset` and `stage`: the command, then `restart`. |
 | `remove ID` | deletes a deployment's layers from userdata, the way the clean-up does. Refuses the current, candidate, staged and booted deployment, a pinned one (exit 1: `unpin` first) and a mounted one. The previous one: asks first (`--yes`), naming the lost rollback, and clears `previous=`; the last failed one: clears `failed=`. Then the unused bases and the unused module sets. |
@@ -267,10 +297,11 @@ are removed by themselves:
 - **Room:** then, while the system partition has less free space than one base
   update's room (64 MiB × 1.25) or userdata less than a replay's estimate (below,
   from current) plus `HIBERNATE_RESERVE_MB`, the oldest earlier deployment that is
-  not previous or pinned is removed (`room`), one at a time. The free space is read
+  not previous or pinned is removed (`room`), one at a time (previous: only by a replay
+  that has no other room, below). The free space is read
   again after each, and after its base has gone ([Unused bases](#unused-bases); the
   base being staged stays). Only when removing all of them would make the room:
-  userdata's free space plus their size, the system partition's free space plus the
+  userdata's free space plus their own room, the system partition's free space plus the
   exclusive part of the bases only they use (a lower bound); otherwise all stay,
   said on stderr, and the command goes on (a stage or switch that lacks space then
   stops with exit 5). Free space that can't be read (or no btrfs-progs) removes
@@ -292,14 +323,42 @@ are removed by themselves:
   (`previous=`, `failed=`) before the rename, so the state never names a deployment
   that is gone.
 
+**The replay in steps** ([spec 015](../specs/015-update-room/spec.md)). The packages go in
+in steps of about 96 MiB (files and downloads; at least one package), in the order
+`apk --simulate` gives. Each step has its own overlay: the upper is an empty `step/`, the
+lowers are the new build layer as far as it is and the new base. After a step its downloads
+(`apk-cache/`) are deleted, `glassine-layer share` turns every file that current's **build**
+layer has at the same path (same content, owner, mode, time, attributes) into a hard link to
+it, and `glassine-layer merge` moves the step into the new build layer. So a linked file is
+only ever in a lower: an install script or the running system that writes to it gets a copy.
+Files of a switch layer (the live upper) are never linked. The steps but the last install by
+exact version; then the world file is put back and the one command without steps runs, which
+finds its packages installed. When a step fails, or the result isn't what apk had planned,
+everything is done again in one go. Both tools' work is undone with the new deployment when
+anything fails; a cut one is a deployment nothing names, which the next clean-up removes.
+
 **Free space for a replay.** (This estimate is also the clean-up's room on userdata.)
-`stage` with a replay needs the room for the user's
-packages in the new build layer. Before it makes anything (and after the clean-up), it
-compares userdata's free space with an estimate: what the current deployment's build
-layer and the package directories of its switch layer (`/usr`, `/lib`, `/bin`,
-`/sbin`, `/opt`) take, a quarter more for the downloads, and 16 MiB. Less is exit 5,
-nothing staged. It is an estimate: a replay that still runs out of space removes what
-it made.
+Before `stage` makes anything (and after the clean-up) it compares userdata's free space
+with an estimate: the package directories of current's switch layer (`/usr`, `/lib`,
+`/bin`, `/sbin`, `/opt`) and a quarter more, the largest added package with its download
+plus a tenth (or a step's size, when that is more), and 32 MiB; 16 MiB instead of the last
+two without added packages. After `apk update`, before the first package goes in, it
+compares again with the plan's own numbers. When the room is short, in this order, the free
+space read again after each:
+
+1. Package files (`var/cache/apk/*.apk`) an earlier replay left go: every other
+   deployment's that isn't mounted (each clean-up does this too), then the running one's,
+   unless it has `/etc/apk/cache` (the person's own cache).
+2. The previous deployment goes when it isn't pinned, booted, mounted, current, candidate or
+   staged, current has been current for 3 days (`current_until` of previous; a clock before
+   it: no), and the free space plus its own room is enough. `previous=` is cleared first.
+   One line: `the previous deployment <id> removed: room for the update (…)`.
+3. Exit 5 with the needed, free and missing KiB, nothing staged.
+
+A deployment's **own room** is what deleting it frees: a file with a name in another
+deployment counts nothing (`glassine-layer usage`; `list --porcelain` has it as `own_kib`).
+Without `/usr/lib/glassine-boot/glassine-layer` nothing is linked and the estimate is all of
+current's packages, a quarter more, and 16 MiB.
 
 **Hibernation gate.** A command that writes refuses (exit 4) while userdata holds a
 hibernated session. With `--discard-hibernation` it asks first (`--yes` skips the
@@ -483,6 +542,8 @@ at most 32 characters; empty when the base is not there or holds none.
 | 6 | busy (another writer holds the lock) |
 | 7 | `stage`: the package replay stops: a package does not install or upgrade on the new base, or a version would go down (see `stage BASE` flags); nothing staged |
 | 8 | `select`, `stage`, `reset`: a kernel candidate is set (`glassine-bootimg cancel` drops it; `rollback` and `reset --now` cancel it themselves); `restart --once ID`: the running kernel doesn't cover ID |
+| 10 | `update`: a refused download: the channel's signature, its target or channel name, a serial lower than the last accepted one, a stream's size or sha256, or a stream `receive` refuses (or one that is not the base the channel names); nothing staged |
+| 11 | `update`: no updates are published for this device: its base has no target marker (`/usr/share/glassine/target`, a base built before the marker) or the channel of its target is not published (HTTP 404). Not an error: nothing was wrong and nothing changed; the words say so and the detail goes to the log |
 | 9 | `restart`: the restart would not be soft (`--check`), or `--soft`/`--once` refused for that reason; nothing stopped |
 
 ## Restart
@@ -603,13 +664,96 @@ which mounts nothing read-write before the hibernation step), makes the system:
   device booting bare with the marker gone; the recovery is the way on from there.
 - Messages go to the kernel log, where the initramfs logs.
 
+## System updates
+
+`glassine-deploy update` implements [specs/014-base-updates](../specs/014-base-updates/spec.md).
+
+0. **No channel.** The first thing `update` reads is the target marker of the running base. A base without a usable one, and a channel URL the server answers with 404, end the run with exit 11, result `unavailable` (reason `no-target` or `no-channel`), and the line `no updates are published for this device yet`; the technical detail (the file or URL, the target and channel name) goes to the log (`logger`, tag `glassine-deploy`). This comes before the tools are checked, so a base that lacks `jq` or `minisign` says the same. Any other failure to download the channel (no network, a server error) stays exit 1, reason `network`.
+1. **Channel.** `UPDATE_CHANNEL_URL` of `deploy.conf`, else
+   `$UPDATE_BASE_URL/channel/<target>/<UPDATE_CHANNEL>/channel.json` (defaults: the GlassineOS/images
+   GitHub Pages site, `https://glassineos.github.io/images`, channel `stable`); `<target>` is the first line of `/usr/share/glassine/target` of the
+   running base. `channel.json.minisig` beside it is verified with `minisign` against **every**
+   `/usr/share/glassine/keys/channel/*.pub` of the running base (one is enough), over the raw bytes,
+   before anything is parsed. The publisher commits both files at once, but a cache may serve a fresh
+   `channel.json` beside the old signature for a moment: a failed check refetches both
+   files and tries again, up to 2 more times, ~10 s apart, before it refuses (exit 10, reason
+   `signature`; `GLASSINE_DEPLOY_UPDATE_SIG_SLEEP` sets the pause for tests). Then: `format` 1, `target` and `channel` equal to the device's, `serial`
+   not below `state/update`'s `serial=` (the last accepted; written by the one internal command
+   `update-serial N` under the state lock, only by a run that goes on to download; `--check` writes
+   nothing). Each entry of `bases` (newest first): `base`, `uuid` (the received UUID its streams give),
+   `parent`, optional `delta` and `full`, each an object `{"url", "size", "sha256"}`.
+2. **Path.** Entries are matched by received UUID, never by name. The newest entry whose base is
+   already received here is the start (not only the running deployment's: after a partial chain or
+   a rollback the steps already received are skipped); the path is the deltas after it, oldest first, or
+   the newest `full` when none is received or a delta is missing or does not follow its parent. The
+   newest base already current, candidate or staged: "up to date". The newest base that is the last
+   failed deployment's: not staged again (`skipped`). The newest base that `unstage` dropped or `rollback` went back from
+   (`state/update`'s `declined=`): `--auto` skips it (`skipped`, reason `declined`), so the periodic
+   job doesn't stage it every 6 hours; `--check` still reports it, a manual `update` installs it, and
+   any run that goes on to stage (a manual one, or `--auto` on a different, newer base) clears `declined=`
+   (in `update-serial`).
+3. **Download.** Into `<userdata prefix>/update/` (userdata), one file per stream named by its sha256
+   (and `.zst`), `curl -C -` (else `wget -c`) into `….part`, resumed by HTTP range when the part
+   is there; size and sha256 are checked before `receive` reads it; a mismatch deletes the file
+   (exit 10). Each stream is deleted once received, so the room needed is the largest remaining one.
+   Short of room: the clean-up rules run first (unused bases, old kept deployments), then exit 5 with
+   the missing KiB. A failed `receive` (exit 10; 5 and 6 pass through) leaves no base; steps received
+   before it stay (valid bases); nothing is staged.
+4. **Stage.** `stage BASE --yes`: exit 7 (decision needed) and 5 pass through, nothing staged. Exit 8 (the accepted kernel doesn't provide a feature the base needs, or a kernel trial is running) leaves the base received and nothing staged, result `waiting` (reason `kernel`): the next run stages it, without downloading again, once a kernel that covers it has been accepted.
+   An update staged earlier is replaced (`stage` does that); the run is skipped when the newest base
+   is already staged.
+5. **Locking.** One update at a time through `RUN_DIR/update.lock` (exit 6); the state lock is
+   taken only by the `receive`, `stage` and `update-serial` children (each a `glassine-deploy` call),
+   so a long download never keeps the shutdown switch or any other writer out.
+6. **`--auto`** (the periodic job): the check runs, but a run with something to download (`bytes` or `package_bytes`) waits (result `waiting`, exit 0) on
+   a metered network (`nmcli -t -g GENERAL.METERED device show` says `yes…`) or a battery under 30 %
+   that is discharging with no supply online (`/sys/class/power_supply`). A manual run ignores both.
+   `--check` with `--auto` is refused.
+7. **`--porcelain`**: `glassine-deploy 1`, then `type=update` (`result`, `reason`, `exit`, `mode`,
+   `target`, `channel`, `serial`, `current`, `newest`, `path` = `none|local|deltas|full`, `steps`,
+   `bytes`, `staged`, `short_kib`, `package_bytes`, `restore_removed`), then one `type=step` per step (`n`, `kind`, `base`, `size`, `sha256`).
+
+### The update result (`RUN_DIR/update-check`)
+
+Written (atomically, mode 0644) by every update that is not `--check`, and by `--check --record`;
+`--check` alone writes nothing. Settings reads it. `key=value`, one per line, a missing key is
+empty, readers ignore keys they don't know:
+
+| Key | Value |
+|---|---|
+| `format` | `1` |
+| `at` | seconds since the epoch of this run |
+| `mode` | `manual`, `auto`, `check` |
+| `result` | `up-to-date` (`reason`: `current`, `candidate`, `staged`), `available` (check: an update is there), `staged` (this run staged it), `waiting` (`reason`: `metered`, `battery`, `kernel`: the base is received, the accepted kernel doesn't cover it; exit 8), `unavailable` (`reason`: `no-target`, `no-channel`; exit 11: no updates are published for this device), `skipped` (`reason`: `declined`, the base was dropped with `unstage` and `--auto` leaves it; else the base failed here before), `failed` |
+| `reason` | for `failed`: `signature`, `serial`, `wrong-channel`, `malformed`, `no-stream`, `sha256`, `size`, `receive`, `no-room` (also when `stage` had too little), `packages` (`stage` exit 7: the added packages don't install on the new base), `network`, `download`, `stage`, `system`, `no-jq`/`no-minisign`/`no-btrfs`/`no-downloader`, `no-target`, `no-keys`, … |
+| `exit` | the exit code of a failed run, else `0` |
+| `target`, `channel`, `serial` | what the channel said |
+| `current` | the running deployment's base name |
+| `newest` | the channel's newest base |
+| `path`, `steps`, `bytes` | `none`, `local` (received already, only to stage), `deltas` or `full`; the number of streams; their total size |
+| `staged` | the base this run staged, else empty |
+| `short_kib` | KiB missing on userdata for the update (an estimate in a check; what the clean-up and the replay may give up is counted as free); `0`: enough; empty: not known |
+| `package_bytes` | about what the replay downloads on top of `bytes`: the added packages' download sizes |
+| `restore_removed` | when this run removed the previous deployment for room: the time it was last current, seconds since the epoch; else empty |
+
+### The periodic job
+
+`openrc/glassine-update-check` runs `glassine-update-check` (in its own process group, so stop ends
+a running download): at the first network after a start (a default route) and then every 6 hours
+of wall-clock time (a failed pass tries again after 30 minutes; a pass that ends 8 or 11 is a finished
+check, not a failure), by the setting
+`/etc/glassine/system-updates` (carried by the migrate list): `automatic` (also when missing or
+empty) runs `update --auto --yes`; `notify` runs `update --check --record`; `off` does nothing; any
+other word counts as `notify`, never as a download. The image adds the service to the default runlevel
+and needs `jq`, `minisign` and `curl` (or `wget`), besides btrfs-progs.
+
 ### Tools each command needs
 
 The initramfs and every command except the two below run with busybox and e2fsprogs'
 `e2fsck`, `dumpe2fs` and `debugfs` ([boot.md](boot.md#files-in-the-image)). `receive`
 (but `receive --boot`) and `bases remove` need btrfs-progs (and zstd for a `.zst` stream), and the removal of
 unused bases and module sets uses it where it is there (without it, nothing is removed), as does the clean-up's room step (`btrfs filesystem du` for a base's exclusive part; without it, nothing is removed for room); the first start needs
-btrfs-progs (the resize) and e2fsprogs' `mke2fs`. `init` needs neither. So a base that
+btrfs-progs (the resize) and e2fsprogs' `mke2fs`. `init` needs neither. `update` needs `jq`, `minisign`, btrfs-progs and `curl` (or `wget`); `--auto` also reads `nmcli` when it is there. So a base that
 an installer ships must contain btrfs-progs and e2fsprogs.
 
 ## Accepting a candidate
@@ -641,6 +785,16 @@ successful yet, whichever deployment booted (the candidate, the current one or a
 fallback), because the slot itself works. Without it the bootloader counts a try per
 boot after a kernel update and in the end boots the other system. A bare boot does not
 mark it. A failing `glassine-slot` is logged and does not stop the accept.
+
+**The re-pin** (`SLOT_PIN` = the slot GlassineOS lives in, with `SLOT_TOOL`; empty = off):
+after an **accepted** start (healthy; for a candidate, after `glassine-deploy accept`
+succeeded), when `glassine-slot status --porcelain` says `booted=<SLOT_PIN>` and `next` is
+the other slot, the accept runs `glassine-slot set-active <SLOT_PIN> --successful` and logs
+`boot slot <s> pinned again`. When `next` already is `SLOT_PIN` nothing is written (no GPT
+write on every boot). Never on an unhealthy or unaccepted start, a kernel trial boot or a
+bare boot, so a broken system is never pinned. A failing `set-active` is logged and does not
+stop the accept. The Note Air sets `SLOT_TOOL=/usr/sbin/glassine-slot` and `SLOT_PIN=b`
+([boot.md § Slots](boot.md#slots)).
 
 **The healthy mark** (`HANDOFF=uefi`, or `BOOT_FORM=raw`): the same healthy boot also writes `unmarked=0`
 into the loader record on the boot partition
@@ -676,7 +830,7 @@ mounted or the prefix is not under `media/`).
 
 See [`conf/deploy.conf.example`](../conf/deploy.conf.example): `SYSTEM_DEV`,
 `SYSTEM_MNT`, `USERDATA_DEV`, `USERDATA_MNT`, `USERDATA_PREFIX`, `RUN_DIR`,
-`USERDATA_RESERVE_KIB` (default 0: the KiB the first start leaves free at the end of userdata), `KEEP_UPDATES` (default 1: how many earlier deployments the clean-up keeps; the device package derives it from the description's `keep_updates`, never set by hand), `SWITCH_MIN_CAPACITY`, `SOFT_RESTART` (default `yes`; `no`: every restart is cold), `RESTART_LIMIT_S` (default 20: each step of a soft start gives up after this many seconds and the restart turns cold), `RESTART_INIT_S` (default 60: how long `restart` waits for PID 1 to start the soft restart before it restarts cold), `ACCEPT_AFTER`, `ACCEPT_HEALTH_DIR`, `ACCEPT_BUSY_S` (default 600: how long the accept retries while the state is busy), `SLOT_TOOL` (default empty: no boot slot marking), `HIBERNATE_SIZE_MB`, `HIBERNATE_RESERVE_MB` (default 512; also part of the clean-up's room on userdata). A recovery passes its own file with `GLASSINE_DEPLOY_CONF`.
+`USERDATA_RESERVE_KIB` (default 0: the KiB the first start leaves free at the end of userdata), `KEEP_UPDATES` (default 1: how many earlier deployments the clean-up keeps; the device package derives it from the description's `keep_updates`, never set by hand), `SWITCH_MIN_CAPACITY`, `SOFT_RESTART` (default `yes`; `no`: every restart is cold), `RESTART_LIMIT_S` (default 20: each step of a soft start gives up after this many seconds and the restart turns cold), `RESTART_INIT_S` (default 60: how long `restart` waits for PID 1 to start the soft restart before it restarts cold), `ACCEPT_AFTER`, `ACCEPT_HEALTH_DIR`, `ACCEPT_BUSY_S` (default 86400: how long the accept and the healthy mark keep retrying while the state is busy; a busy state never costs a boot try, the wait only ends the job), `SLOT_TOOL` (default empty: no boot slot marking), `SLOT_PIN` (default empty: no re-pin), `HIBERNATE_SIZE_MB`, `HIBERNATE_RESERVE_MB` (default 512; also part of the clean-up's room on userdata). A recovery passes its own file with `GLASSINE_DEPLOY_CONF`.
 
 ### Which partitions
 

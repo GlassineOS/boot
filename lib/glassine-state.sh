@@ -46,8 +46,26 @@ gs_update() {
 # gs_set FILE KEY VALUE: rewrite one key of a key=value file atomically
 gs_set() { gs_update "$1" "$2=$3"; }
 
+# gs_lock_init STATEDIR: state/.lock exists, root-only (0600). flock works on a
+# read-only descriptor, so a lock file anyone may open is a lock anyone can hold
+# forever: a lock file of another mode (made before this, 0644) is replaced by a
+# new 0600 one (rename: whoever still holds the old inode holds nothing now).
+# 1 = cannot be written.
+gs_lock_init() {
+    _gs_lf="$1/.lock"
+    if [ -e "$_gs_lf" ]; then
+        _gs_lm=$(stat -c %a "$_gs_lf" 2>/dev/null)
+        [ -z "$_gs_lm" ] || [ "$_gs_lm" = 600 ] && return 0
+        ( umask 077; : > "$_gs_lf.new" ) 2>/dev/null && chmod 600 "$_gs_lf.new" && mv -f "$_gs_lf.new" "$_gs_lf" ||
+            { rm -f "$_gs_lf.new"; return 1; }
+    else
+        ( umask 077; : > "$_gs_lf" ) 2>/dev/null || return 1
+    fi
+}
+
 # gs_lock STATEDIR: take state/.lock (flock, fd 9, held until exit); 1 if busy
 gs_lock() {
+    gs_lock_init "$1" || return 1
     exec 9>>"$1/.lock" || return 1
     flock -n 9
 }
@@ -208,12 +226,26 @@ gs_kernel_word() {
 # kernel's manifest doesn't provide; a base without a manifest needs nothing).
 gs_covers() {
     [ -d "$1/modules/$3" ] || { echo modules; return 0; }
-    _gs_need=$(gs_kv "$2/usr/share/glassine/base.manifest" needs)
-    [ -n "$_gs_need" ] || return 0
-    _gs_prov=" $(gs_kv "$1/modules/$3/kernel.manifest" provides) "
-    for _gs_n in $_gs_need; do
-        case "$_gs_prov" in *" $_gs_n "*) ;; *) echo not-covered; return 0 ;; esac
+    [ -z "$(gs_missing "$1/modules/$3/kernel.manifest" "$2")" ] || echo not-covered
+}
+
+# gs_missing KMANIFEST BASEDIR: the features the base at BASEDIR needs (its base
+# manifest's needs=) that the kernel manifest KMANIFEST doesn't provide, space-separated
+# in the base's order; nothing when covered (a base without a manifest, or with no needs,
+# needs nothing). Names are compared, never versions: a name the kernel doesn't list
+# counts as not provided. A kernel manifest that
+# exists but has no features= value (empty or absent) predates the table: nothing missing.
+gs_missing() {
+    _gs_mn=$(gs_kv "$2/usr/share/glassine/base.manifest" needs)
+    [ -n "$_gs_mn" ] || return 0
+    # a kernel manifest with no features= value predates the table: what it provides is
+    # unknown, not missing (docs/kernel-artifacts.md, "Feature names")
+    [ ! -r "$1" ] || [ -n "$(gs_kv "$1" features)" ] || return 0
+    _gs_mp=" $(gs_kv "$1" provides) " _gs_mm=''
+    for _gs_mx in $_gs_mn; do
+        case "$_gs_mp" in *" $_gs_mx "*) ;; *) _gs_mm="$_gs_mm${_gs_mm:+ }$_gs_mx" ;; esac
     done
+    echo "$_gs_mm"
 }
 
 # gs_power_ok PSDIR MIN: a charger online, or a battery at MIN percent or more; no
@@ -224,6 +256,8 @@ gs_power_ok() {
     _gs_bat=''
     for _gs_p in "$1"/*; do
         [ -r "$_gs_p/type" ] || continue
+        # a peripheral's battery (a pen, a keyboard: scope Device) is not the machine's
+        [ "$(cat "$_gs_p/scope" 2>/dev/null)" = Device ] && continue
         case $(cat "$_gs_p/type") in
         Mains|USB|USB_*|Wireless) [ "$(cat "$_gs_p/online" 2>/dev/null)" = 1 ] && { GS_POWER_WHY="charger ${_gs_p##*/}"; return 0; } ;;
         Battery) _gs_bat=$(cat "$_gs_p/capacity" 2>/dev/null) ;;

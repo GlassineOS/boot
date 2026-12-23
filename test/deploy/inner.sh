@@ -38,6 +38,8 @@ hook --user-shutdown; psu bat:Battery=30 ac:Mains=0
 ok "hook: battery at the threshold: switches" "hook && grep -qx switch $HW/calls"
 hook --user-shutdown; psu
 ok "hook: no battery (a board without one): switches" "hook && grep -qx switch $HW/calls && grep -q 'no battery' $HW/out"
+hook --user-shutdown; psu bat:Battery=79 zpen:Battery=0; echo Device > $HW/ps/zpen/scope
+ok "hook: battery 79 %, a pen's battery at 0 % (scope Device): switches" "hook && grep -qx switch $HW/calls && grep -q 'battery 79 %' $HW/out"
 hook --user-shutdown; psu bat:Battery=x
 ok "hook: unreadable capacity: stays staged" "hook && [ ! -s $HW/calls ]"
 psu bat:Battery=90; echo 5 > $HW/rc
@@ -95,7 +97,7 @@ ok "accept: busy past ACCEPT_BUSY_S: not accepted, logged" "! acc && grep -q 'ac
 rm $AW/busy
 sed -i '/^ACCEPT_BUSY_S=/d' $AW/conf
 # the boot slot (SLOT_TOOL): a stub glassine-slot with a status file
-printf '#!/bin/sh\ncase $1 in\nstatus) cat %s/slot ;;\nmark-successful) echo mark >> %s/calls; exit $(cat %s/slotrc 2>/dev/null || echo 0) ;;\nesac\n' $AW $AW $AW > $AW/slottool; chmod +x $AW/slottool
+printf '#!/bin/sh\ncase $1 in\nstatus) cat %s/slot ;;\nmark-successful) echo mark >> %s/calls; exit $(cat %s/slotrc 2>/dev/null || echo 0) ;;\nset-active) echo "pin $2 $3" >> %s/calls; exit $(cat %s/pinrc 2>/dev/null || echo 0) ;;\nesac\n' $AW $AW $AW $AW $AW > $AW/slottool; chmod +x $AW/slottool
 printf 'booted=b\nnext=b\nslot=a\tpriority=2\tactive=0\ttries=0\tsuccessful=1\tunbootable=0\nslot=b\tpriority=3\tactive=1\ttries=6\tsuccessful=0\tunbootable=0\n' > $AW/slot
 ok "slot: no SLOT_TOOL: the slot is left alone" "acc && ! grep -qx mark $AW/calls"
 printf 'SLOT_TOOL=%s\n' $AW/slottool >> $AW/conf
@@ -112,7 +114,37 @@ sed -i 's/tries=6\tsuccessful=0/tries=7\tsuccessful=1/' $AW/slot
 ok "slot: already successful and no candidate: nothing at all" "acc && [ ! -s $AW/calls ] && [ ! -s $AW/out ]"
 echo bare:b1 > $AW/run/booted; sed -i 's/tries=7\tsuccessful=1/tries=6\tsuccessful=0/' $AW/slot
 ok "slot: a bare boot: the slot is not marked" "acc && [ ! -s $AW/calls ]"
-echo c1 > $AW/run/booted; sed -i '/^SLOT_TOOL=/d' $AW/conf
+echo c1 > $AW/run/booted
+# the re-pin (SLOT_PIN): GlassineOS's slot b accepted while the GPT's next slot is a
+printf 'booted=b\nnext=a\nslot=a\tpriority=3\tactive=1\ttries=7\tsuccessful=1\tunbootable=0\nslot=b\tpriority=2\tactive=0\ttries=7\tsuccessful=1\tunbootable=0\n' > $AW/slot
+printf 'type=status\tcandidate=\ttries=0\n' > $AW/status
+ok "pin: SLOT_PIN empty: the GPT is left alone" "acc && [ ! -s $AW/calls ]"
+printf 'SLOT_PIN=b\n' >> $AW/conf
+ok "pin: booted b, next a, healthy: set-active b --successful once, logged" "acc && [ \"\$(cat $AW/calls)\" = 'pin b --successful' ] && grep -q 'boot slot b pinned again' $AW/out"
+printf '#!/bin/sh\necho epdd not running\nexit 1\n' > $AW/health/20-bad; chmod +x $AW/health/20-bad
+ok "pin: unhealthy: no write" "! acc && [ ! -s $AW/calls ]"
+rm $AW/health/20-bad
+sed -i 's/^next=a/next=b/' $AW/slot
+ok "pin: next is b already: no write" "acc && [ ! -s $AW/calls ]"
+sed -i 's/^next=b/next=a/; s/^booted=b/booted=a/' $AW/slot
+ok "pin: booted a (not the pinned slot): no write" "acc && [ ! -s $AW/calls ]"
+sed -i 's/^booted=a/booted=b/' $AW/slot
+echo 3 > $AW/pinrc
+ok "pin: set-active fails: logged, the boot is still fine" "acc && grep -q 'pinning boot slot b failed (exit 3)' $AW/out"
+rm $AW/pinrc
+echo bare:b1 > $AW/run/booted
+ok "pin: a bare boot: no write" "acc && [ ! -s $AW/calls ]"
+echo c1 > $AW/run/booted
+echo trial > $AW/run/kernel-boot
+ok "pin: a kernel trial boot: no write" "acc && [ ! -s $AW/calls ]"
+rm $AW/run/kernel-boot
+printf 'type=status\tcandidate=c1\ttries=1\n' > $AW/status
+printf 'ACCEPT_BUSY_S=0\n' >> $AW/conf; : > $AW/busy
+ok "pin: a candidate whose accept fails: no write" "! acc && ! grep -q pin $AW/calls"
+rm $AW/busy; sed -i '/^ACCEPT_BUSY_S=/d' $AW/conf
+ok "pin: a candidate accepted: pinned after the accept" "acc && [ \"\$(tr '\\n' ' ' < $AW/calls)\" = 'accept c1 pin b --successful ' ]"
+sed -i '/^SLOT_PIN=/d' $AW/conf
+sed -i '/^SLOT_TOOL=/d' $AW/conf
 
 # --- the library -------------------------------------------------------------
 printf 'a=1\nb=2\n' > $W/kv
@@ -287,6 +319,39 @@ ok "a kernel candidate: select refuses, exit 8, names glassine-bootimg cancel, n
 ok "rollback: the kernel candidate cancelled first, said, then the previous selected" "$G rollback >/dev/null 2>$W/err && grep -q 'kernel candidate 7.1.0 is cancelled first' $W/err && [ -z \"\$(gs_kv $KF candidate)\$(gs_kv $KF candidate_img)\$(gs_kv $KF tries)\$(gs_kv $KF requested)\" ] && [ \"\$(gs_kv $KF current)\" = 7.0.0 ] && [ \"\$(gs_kv \$D candidate)\" = d1 ]"
 cp $W/before $D; rm $KF
 
+# the current kernel covers the deployment (the feature table, exit 8)
+MM=$W/sysmnt/modules/7.0.0; mkdir -p $MM
+printf 'format=1\nrelease=7.0.0\nprovides=btrfs overlayfs\nfeatures=1\n' > $MM/kernel.manifest
+printf 'current=7.0.0\n' > $KF
+BM() { mkdir -p $W/sysmnt/bases/$1/usr/share/glassine; printf 'format=1\nneeds=%s\nfeatures=1\n' "$2" > $W/sysmnt/bases/$1/usr/share/glassine/base.manifest; }
+BM v3.22.4 'btrfs gpu-a5xx zram-writeback'
+ok "a base the kernel doesn't cover: select refuses, exit 8, names the missing features and glassine-bootimg rollback, nothing changed" "$G select d4 2>$W/err; [ \$? = 8 ] && grep -q 'needs gpu-a5xx zram-writeback' $W/err && ! grep -q 'needs btrfs' $W/err && grep -q 'glassine-bootimg rollback' $W/err && cmp -s $D $W/before"
+BM v3.22.1 'gpu-a5xx'
+printf 'current=7.0.0\ncandidate=7.1.0\ncandidate_img=abcd\ntries=1\n' > $KF
+ok "rollback to a base the kernel doesn't cover: exit 8, and the kernel candidate is not cancelled first" "$G rollback 2>$W/err; [ \$? = 8 ] && grep -q 'needs gpu-a5xx' $W/err && [ \"\$(gs_kv $KF candidate)\" = 7.1.0 ] && cmp -s $D $W/before"
+printf 'current=7.0.0\n' > $KF
+BM v3.22.4 'btrfs overlayfs'
+ok "a base whose needs the kernel provides: select goes on" "$G select d4 >/dev/null 2>&1 && [ \"\$(gs_kv \$D candidate)\" = d4 ]"
+cp $W/before $D
+BM v3.22.4 ''
+ok "a base manifest with empty needs: select goes on" "$G select d4 >/dev/null 2>&1 && [ \"\$(gs_kv \$D candidate)\" = d4 ]"
+cp $W/before $D
+rm $W/sysmnt/bases/v3.22.4/usr/share/glassine/base.manifest
+ok "a base without a manifest: select goes on" "$G select d4 >/dev/null 2>&1 && [ \"\$(gs_kv \$D candidate)\" = d4 ]"
+cp $W/before $D
+BM v3.22.4 'btrfs gpu-a5xx'
+printf 'format=1\nrelease=7.0.0\nprovides=\nfeatures=\n' > $MM/kernel.manifest
+ok "an old kernel manifest (empty features=): what it provides is unknown, so select goes on" "$G select d4 >/dev/null 2>&1 && [ \"\$(gs_kv \$D candidate)\" = d4 ]"
+cp $W/before $D
+printf 'format=1\nrelease=7.0.0\nprovides=btrfs\n' > $MM/kernel.manifest
+ok "an old kernel manifest (no features= line): select goes on" "$G select d4 >/dev/null 2>&1 && [ \"\$(gs_kv \$D candidate)\" = d4 ]"
+cp $W/before $D
+printf 'format=1\nrelease=7.0.0\nprovides=btrfs\nfeatures=1\n' > $MM/kernel.manifest
+ok "a manifest with features=1 and a short provides: select refuses, exit 8, names gpu-a5xx" "$G select d4 2>$W/err; [ \$? = 8 ] && grep -q 'needs gpu-a5xx' $W/err && cmp -s $D $W/before"
+BM v3.22.4 'btrfs'; rm $KF
+ok "no kernel record and a base with needs: the running kernel's manifest is missing, so not covered (exit 8)" "GLASSINE_UNAME=9.9.9 $G select d4 2>/dev/null; [ \$? = 8 ] && cmp -s $D $W/before"
+rm -rf $W/sysmnt/modules $W/sysmnt/bases/v3.22.4/usr/share/glassine $W/sysmnt/bases/v3.22.1/usr/share
+
 # refusals must leave the state alone
 printf 'S1SUSPEND\000' | dd of=$U/swap/hibernate bs=1 seek=4086 conv=notrunc 2>/dev/null
 ok "hibernated: select refuses, exit 4, state unchanged" "$G select d4 2>/dev/null </dev/null; [ \$? = 4 ] && cmp -s $D $W/before && [ \"\$(st hibernated)\" = yes ]"
@@ -405,13 +470,15 @@ PB=$W/sysmnt/bases/pb; PV=$W/pview
 mkdir -p $PB/etc/apk $PB/lib/apk/db $PV/etc/apk $PV/lib/apk/db $U/deployments/pk
 echo base=pb > $U/deployments/pk/meta
 printf 'alpine-base sway\nfirefox\n' > $PB/etc/apk/world
-printf 'alpine-base\nsway\nretroarch\nvim>=9.1\n' > $PV/etc/apk/world
-printf 'P:sway\nV:1.10-r0\nA:aarch64\n\nP:musl\nV:1.2.5-r10\n\nP:mesa\nV:25.1.9-r106\n\nP:firefox\nV:142.0-r0\n\n' > $PB/lib/apk/db/installed
-printf 'P:sway\nV:1.10-r0\n\nP:musl\nV:1.2.5-r11\n\nP:mesa\nV:25.1.9-r100\n\nP:retroarch\nV:1.21-r0\n\n' > $PV/lib/apk/db/installed
+printf 'alpine-base\nsway\nretroarch\nvim>=9.1\nmusl>=1.2\nmesa@edge\nlibfoo=2.0\n' > $PV/etc/apk/world
+printf 'P:sway\nV:1.10-r0\nA:aarch64\n\nP:musl\nV:1.2.5-r10\n\nP:mesa\nV:25.1.9-r106\n\nP:firefox\nV:142.0-r0\n\nP:libfoo\nV:2.0-r0\n\n' > $PB/lib/apk/db/installed
+printf 'P:sway\nV:1.10-r0\n\nP:musl\nV:1.2.5-r11\n\nP:mesa\nV:25.1.9-r100\n\nP:retroarch\nV:1.21-r0\n\nP:libfoo\nV:2.0-r0\n\n' > $PV/lib/apk/db/installed
 printf '#!/bin/sh\n[ "$1" = version ] || exit 1\ncase "$3:$4" in 1.2.5-r11:1.2.5-r10) echo ">" ;; 25.1.9-r100:25.1.9-r106) echo "<" ;; *) echo "=" ;; esac\n' > $W/apkstub; chmod +x $W/apkstub
 echo pk > $W/run/booted
 pk() { GLASSINE_DEPLOY_ROOT=$PV GLASSINE_DEPLOY_APK=$W/apkstub $G packages pk --porcelain; }
 ok "packages: header, added world entries (constraints kept)" "pk > $W/pk && head -n 1 $W/pk | grep -qx 'glassine-deploy 1' && grep -qx 'type=package	change=added	entry=retroarch' $W/pk && grep -qx 'type=package	change=added	entry=vim>=9.1' $W/pk"
+ok "packages: a world entry the base has installed (dependency; constraint or tag) is not added" "! grep -q 'entry=musl' $W/pk && ! grep -q 'entry=mesa' $W/pk && ! grep -q 'entry=libfoo' $W/pk && [ \$(grep -c 'change=added' $W/pk) = 2 ]"
+ok "packages: human output lists no installed-in-base entry as added" "GLASSINE_DEPLOY_ROOT=$PV GLASSINE_DEPLOY_APK=$W/apkstub $G packages pk | grep -c '^added' | grep -qx 2"
 ok "packages: removed world entries" "grep -qx 'type=package	change=removed	entry=firefox' $W/pk && [ \$(grep -c 'change=removed' $W/pk) = 1 ]"
 ok "packages: raised and lowered versions" "grep -qx 'type=package	change=raised	name=musl	version=1.2.5-r11	base_version=1.2.5-r10' $W/pk && grep -qx 'type=package	change=lowered	name=mesa	version=25.1.9-r100	base_version=25.1.9-r106' $W/pk"
 ok "packages: unchanged and new packages are not version records" "! grep -q 'name=sway' $W/pk && ! grep -q 'name=retroarch' $W/pk"
@@ -420,6 +487,38 @@ ok "packages: human output" "GLASSINE_DEPLOY_ROOT=$PV GLASSINE_DEPLOY_APK=$W/apk
 ok "packages: an unknown deployment: exit 1; a bad id: exit 2" "$G packages zz 2>/dev/null; a=\$?; $G packages ../x 2>/dev/null; [ \$a\$? = 12 ]"
 rm -f $W/run/booted
 ok "packages of a deployment that is not running, userdata not mounted: refused" "mv $W/udmnt $W/udmnt.x; $G packages pk 2>$W/err; r=\$?; mv $W/udmnt.x $W/udmnt; [ \$r = 1 ]"
+
+
+# --- hardening: private temp dirs, plain package names (root work) ------------------
+# the packages report ignores an inherited TMPDIR: pointing it at a plain file would
+# have broken the old fixed-name directory; the scratch lives in RUN_DIR, removed after
+: > $W/evil; echo pk > $W/run/booted
+ok "packages: TMPDIR is not honoured for the root work's scratch" "TMPDIR=$W/evil GLASSINE_DEPLOY_ROOT=$PV GLASSINE_DEPLOY_APK=$W/apkstub $G packages pk --porcelain >/dev/null 2>$W/err && [ -z \"\$(ls $W/run | grep 'pkg-tmp')\" ]"
+ok "no root tool or library names a fixed or \$\$-based path under /tmp, or reads TMPDIR" "! grep -nE '(/tmp/[A-Za-z0-9_.-]|\\\$\\{?TMPDIR)' /p/sbin/* /p/lib/glassine-*.sh /p/openrc/* | grep -v '^[^:]*:[0-9]*:[[:space:]]*#'"
+rm -f $W/run/booted
+HF='priv_dir pkg_entry_ok replay_list'
+for f in $HF; do eval "$(sed -n "/^$f() {/,/^}/p" $G)"; done
+RUN_DIR=$W/privrun; mkdir -p $RUN_DIR
+ok "priv_dir: a new 0700 directory in RUN_DIR, a different one each time, TMPDIR ignored" "a=\$(TMPDIR=/tmp priv_dir x) && b=\$(priv_dir x) && [ \"\$a\" != \"\$b\" ] && [ \"\$(stat -c %a \$a)\" = 700 ] && [ \"\${a#$RUN_DIR/x.}\" != \"\$a\" ]"
+mkdir -p $RUN_DIR/x.AAAAAA; ln -s /etc $RUN_DIR/y.BBBBBB
+ok "priv_dir: planted names are never reused (mktemp -d is exclusive)" "a=\$(priv_dir x) && [ -d \$a ] && [ ! -L \$a ] && [ \"\$(stat -c %a \$a)\" = 700 ]"
+for e in alpine-base vim=9.1-r0 'vim>=9.1' 'vim<2' 'vim~9.1' 'sway@edge' '!bad' 'gtk+3.0' 'a.b_c-d'; do
+    ok "pkg_entry_ok accepts '$e'" "pkg_entry_ok '$e'"
+done
+for e in --allow-untrusted -X -Xhttp://x --repository=/tmp/r /tmp/x.apk ./x.apk 'a b' 'a;id' 'a$(id)' '`id`' 'a|b' 'a&b' '' '-' '!-x' 'a*'; do
+    ok "pkg_entry_ok refuses '$e'" "! pkg_entry_ok '$e'"
+done
+ok "pkg_entry_ok refuses quotes" "! pkg_entry_ok \"a'b\" && ! pkg_entry_ok 'a\"b'"
+fail() { _c=$1; shift; echo "glassine-deploy: $*" >&2; exit "$_c"; }
+RA=$W/replay-args; replay_apk() { printf '%s\n' "$@" > $RA; }
+printf 'alpine-base\nvim>=9.1\nsway@edge\n' > $W/list
+ok "replay_list: each line is one argument, after --" "( replay_list add $W/list ) && [ \"\$(tr '\\n' ' ' < $RA)\" = 'add -- alpine-base vim>=9.1 sway@edge ' ]"
+for bad in '--allow-untrusted' '-X http://x/y' '/tmp/evil.apk' 'ok --allow-untrusted' '--repository=/tmp/r'; do
+    printf 'alpine-base\n%s\n' "$bad" > $W/list; rm -f $RA
+    ok "replay_list: a list with '$bad' is refused (exit 7), apk never runs" "( replay_list add $W/list ) 2>$W/err; [ \$? = 7 ] && [ ! -e $RA ] && grep -q 'refusing the package entry' $W/err"
+done
+: > $W/list
+ok "replay_list: an empty list runs nothing" "rm -f $RA; ( replay_list add $W/list ) && [ ! -e $RA ]"
 
 # --- clean-up and remove (fake mounts) -------------------------------------------
 rm -rf $U/deployments $U/deployments.removing; mkdir -p $W/sysmnt/bases/gb
@@ -437,6 +536,26 @@ deps() { ls $U/deployments | tr '\n' ' '; }
 ok "accept: the clean-up keeps current, previous, candidate, staged, the last failed one, the booted and the mounted one; the rest goes (the old previous by the count of 1)" "$G accept n >$W/out 2>$W/err && [ \"\$(deps)\" = 'bt c f mt n s ' ] && grep -q 'clean-up: removed k1 k2 oldf$' $W/out && grep -q 'deployment p removed: count (this device keeps 1)' $W/out && grep -q 'deployment mt is mounted; not removed' $W/err"
 ok "accept: the state is the accept's (previous = the old current), nothing else touched" "[ \"\$(gs_kv \$D current)\" = n ] && [ \"\$(gs_kv \$D previous)\" = c ] && [ \"\$(gs_kv \$D staged)\" = s ] && [ \"\$(gs_kv \$D failed)\" = f ] && [ -z \"\$(gs_kv \$D candidate)\" ]"
 ok "accept publishes the list after its clean-up: previous c, failed f, kept bt and mt (no version, no date: no label); not the current n nor the staged s" "[ \"\$(tr '\\n' ' ' < $W/list)\" = 'c previous f failed bt kept mt kept ' ] && grep -qx locked=1 $W/lenv"
+
+# --- hardening: root-only lock files; busy never changes the state --------------------
+. /p/lib/glassine-state.sh
+LD=$W/lockd; mkdir -p $LD
+ok "gs_lock: a missing state/.lock is made 0600" "gs_lock $LD && [ \"\$(stat -c %a $LD/.lock)\" = 600 ]"
+( gs_lock $LD && exit 0 ) ; exec 9>&-
+rm -f $LD/.lock; ( umask 022; : > $LD/.lock )
+( flock -s $LD/.lock sleep 2 ) & hp=$!; sleep 0.3
+ok "gs_lock: an old 0644 lock file held by a reader: replaced by a 0600 one, the lock is ours" "gs_lock $LD && [ \"\$(stat -c %a $LD/.lock)\" = 600 ]"
+exec 9>&-; wait $hp 2>/dev/null
+( flock -x $LD/.lock sleep 2 ) & hp=$!; sleep 0.3
+ok "gs_lock: a held 0600 lock is busy (exit 1), the file kept" "gs_lock $LD; [ \$? = 1 ] && [ \"\$(stat -c %a $LD/.lock)\" = 600 ]"
+exec 9>&-; wait $hp 2>/dev/null
+ok "the deploy tools make their locks with gs_lock_init, apk/update locks 0600" "! grep -n ': >>\"\$S/.lock\"' /p/sbin/glassine-deploy /p/lib/glassine-kernel.sh && grep -q 'umask 077; : >> \"\$RUN_DIR/update.lock\"' /p/sbin/glassine-deploy && grep -q 'umask 077; : >> \"\$RUN_DIR/apk.lock\"' /p/sbin/glassine"
+ok "the accept path waits a day by default on a busy state (never gives up after minutes)" "grep -q 'ACCEPT_BUSY_S:-86400' /p/sbin/glassine-deploy-accept && grep -q 'ACCEPT_BUSY_S=86400' /p/sbin/glassine-loader-mark"
+cp $D $W/deploy.before
+export GLASSINE_DEPLOY_FAKE_MOUNTS=1
+( flock -x $W/sysmnt/state/.lock sleep 2 ) & hp=$!; sleep 0.3
+ok "accept while another process holds the state lock: exit 6, no state change (no try used, no rollback)" "$G accept n >/dev/null 2>$W/err; [ \$? = 6 ] && grep -q busy $W/err && cmp -s $D $W/deploy.before"
+wait $hp 2>/dev/null
 ok "clean-up: nothing left in deployments.removing; list shows the mounted one as kept" "[ -z \"\$(ls -A $U/deployments.removing)\" ] && [ \"\$(lst mt state)\" = kept ] && [ \"\$(lst f state)\" = failed ]"
 # a switch (carry=none) is a clean-up point too; an rm that is cut off leaves the
 # removal out of deployments/, and the next clean-up finishes it
@@ -463,7 +582,11 @@ ok "remove: an unknown id: exit 1; a bad id: exit 2" "$G remove zz --yes 2>/dev/
 ok "remove: the previous one without --yes, no terminal: asks, names the lost rollback, nothing removed" "$G remove c </dev/null 2>$W/err; [ \$? = 1 ] && grep -q 'Rollback to c is lost' $W/err && [ -e $U/deployments/c/meta ] && cmp -s $D $W/before"
 printf 'S1SUSPEND\000' | dd of=$U/swap/hibernate bs=1 seek=4086 conv=notrunc 2>/dev/null
 ok "remove: hibernated: exit 4, nothing removed" "$G remove c --yes </dev/null 2>/dev/null; [ \$? = 4 ] && [ -e $U/deployments/c/meta ] && cmp -s $D $W/before"
+dec0=$(gs_kv $W/sysmnt/state/update declined)
+ok "unstage: hibernated: exit 4, still staged, declined unchanged" "$G unstage --yes </dev/null 2>/dev/null; [ \$? = 4 ] && cmp -s $D $W/before && [ \"\$(gs_kv $W/sysmnt/state/update declined)\" = \"$dec0\" ]"
 gs_invalidate_file $U/swap/hibernate
+ok "unstage: the staged deployment: staged= cleared, layers gone, declined = its base, the rest of the state kept" "$G unstage --yes >$W/out 2>&1 && [ -z \"\$(gs_kv \$D staged)\" ] && [ ! -e $U/deployments/$R2 ] && [ \"\$(gs_kv $W/sysmnt/state/update declined)\" = gb ] && [ \"\$(gs_kv \$D current)\" = n ] && [ \"\$(gs_kv \$D previous)\" = c ]"
+ok "unstage: nothing staged: exit 0, says so, declined unchanged" "$G unstage --yes >$W/out 2>&1 && grep -q 'nothing staged' $W/out && [ \"\$(gs_kv $W/sysmnt/state/update declined)\" = gb ]"
 ok "remove --yes: the previous one: gone, previous= cleared, the rest of the state kept" "$G remove c --yes >/dev/null && [ ! -e $U/deployments/c ] && [ -z \"\$(gs_kv \$D previous)\" ] && [ \"\$(gs_kv \$D current)\" = n ] && [ \"\$(gs_kv \$D failed)\" = f ] && [ -z \"\$(ls -A $U/deployments.removing)\" ]"
 ok "remove: the last failed one, without asking: gone, failed= cleared" "$G remove f </dev/null >/dev/null && [ ! -e $U/deployments/f ] && [ -z \"\$(gs_kv \$D failed)\" ]"
 mkd k5
@@ -473,8 +596,19 @@ mkdir -p $W/sysmnt/bases/gb/etc; echo 'root:x:0:0:root:/root:/bin/sh' > $W/sysmn
 dd if=/dev/zero of=$U/deployments/n/build/blob bs=1k count=8192 2>/dev/null
 mkdir -p $W/shimdf; printf '#!/bin/sh\necho "Filesystem 1024-blocks Used Available Capacity Mounted on"\necho "ud 100000 80000 20000 80%% /x"\n' > $W/shimdf/df; chmod +x $W/shimdf/df
 gs_update $D candidate= tries=0 staged=; rm -rf $U/deployments/s $U/deployments/$R2; cp $D $W/before; ls $U/deployments > $W/dbefore
-ok "stage: less free space than the replay needs: exit 5, said with both numbers, nothing staged" "PATH=$W/shimdf:\$PATH GLASSINE_DEPLOY_APK=$W/apkstub $G stage gb --yes </dev/null 2>$W/err; [ \$? = 5 ] && grep -q 'KiB needed, 20000 KiB free; nothing staged' $W/err && cmp -s $D $W/before && ls $U/deployments | cmp -s - $W/dbefore"
+ok "stage: less free space than the replay needs: exit 5, said with both numbers, nothing staged" "PATH=$W/shimdf:\$PATH GLASSINE_DEPLOY_APK=$W/apkstub $G stage gb --yes </dev/null 2>$W/err; [ \$? = 5 ] && grep -q 'KiB needed, 20000 KiB free, [0-9]* KiB missing; nothing staged' $W/err && cmp -s $D $W/before && ls $U/deployments | cmp -s - $W/dbefore"
 ok "stage --no-replay: no space check" "PATH=$W/shimdf:\$PATH $G stage gb --no-replay --yes </dev/null >/dev/null 2>&1 && [ -n \"\$(gs_kv \$D staged)\" ]"
+# the current kernel covers the base: stage and reset refuse with exit 8 (nothing staged)
+mkdir -p $W/sysmnt/modules/7.0.0 $W/sysmnt/bases/gb/usr/share/glassine
+printf 'format=1\nrelease=7.0.0\nprovides=btrfs\nfeatures=1\n' > $W/sysmnt/modules/7.0.0/kernel.manifest
+printf 'current=7.0.0\n' > $W/sysmnt/state/kernel
+printf 'format=1\nneeds=btrfs gpu-a5xx\nfeatures=1\n' > $W/sysmnt/bases/gb/usr/share/glassine/base.manifest
+gs_update $D candidate= tries=0 staged=; cp $D $W/before; ls $U/deployments > $W/dbefore
+ok "stage a base the kernel doesn't cover: exit 8, names gpu-a5xx and glassine-bootimg rollback, nothing staged" "GLASSINE_DEPLOY_APK=$W/apkstub $G stage gb --yes </dev/null 2>$W/err; [ \$? = 8 ] && grep -q 'needs gpu-a5xx' $W/err && ! grep -q 'needs btrfs' $W/err && grep -q 'glassine-bootimg rollback' $W/err && cmp -s $D $W/before && ls $U/deployments | cmp -s - $W/dbefore"
+ok "reset on such a base: exit 8, also --now, nothing staged" "$G reset --yes </dev/null 2>$W/err; a=\$?; $G reset --now --yes </dev/null 2>/dev/null; [ \$a\$? = 88 ] && grep -q 'glassine-bootimg rollback' $W/err && cmp -s $D $W/before && ls $U/deployments | cmp -s - $W/dbefore"
+printf 'format=1\nneeds=btrfs\nfeatures=1\n' > $W/sysmnt/bases/gb/usr/share/glassine/base.manifest
+ok "stage a covered base: goes on" "PATH=$W/shimdf:\$PATH $G stage gb --no-replay --yes </dev/null >/dev/null 2>&1 && [ -n \"\$(gs_kv \$D staged)\" ]"
+rm -rf $W/sysmnt/modules $W/sysmnt/state/kernel $W/sysmnt/bases/gb/usr
 unset GLASSINE_DEPLOY_MOUNTINFO
 
 # --- receive --boot: device trees and initramfs into boot/ -------------------------

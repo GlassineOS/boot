@@ -134,6 +134,7 @@ cmd_apk() {
         refreshes "$@" || exec "$APK" "$@"
     fi
     mkdir -p "$RUN_DIR" || die "cannot create $RUN_DIR"
+    ( umask 077; : >> "$RUN_DIR/apk.lock" ) && chmod 600 "$RUN_DIR/apk.lock" || die "cannot create $RUN_DIR/apk.lock"
     exec 8>>"$RUN_DIR/apk.lock" || die "cannot open $RUN_DIR/apk.lock"
     flock -n 8 || { say "waiting for another package change"; flock 8; } || exit 6
     opened=''

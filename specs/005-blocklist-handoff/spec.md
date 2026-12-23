@@ -12,18 +12,20 @@
 
 `HANDOFF=blocklist` is the Linux side of a cold boot from a kernel file, for a board with
 no spare slot. `install` stores the candidate as an immutable file on userdata and writes
-its storage blocks into a 4 KiB record inside the default slot. `reboot-test` reboots with
-a reason of its own, and on that one boot the bootloader reads the record, checks the
-image and boots it. The records, the trial and the verdict are 004's and don't change.
+its storage blocks into a 4 KiB record inside the default slot, and names it as the trial
+in the loader's record. `reboot-test` writes the loader's one-shot request and reboots,
+and on that one boot the loader answers its parent bootloader with the image's id and
+checksum, and the bootloader reads the record, checks the image against the answer and
+boots it. The records, the trial and the verdict are 004's and don't change.
 
 blocklist.md is the design. This spec doesn't repeat it. It says what is built in which
 phase, and it settles the places where the design and the code from 004 differ
 ("Decisions", below).
 
-**What this doesn't need yet:** the bootloader reader (hub#55) and the kernel's
-`mode-blocklist` (`linux`) don't exist. A search of `abl` at 72f107b and `linux` at
-d476aaa finds neither. The tests use a simulated reader, which follows blocklist.md's
-acceptance rules. No board sets `HANDOFF=blocklist`, and none may until blocklist.md's
+**What this doesn't need yet:** the bootloader reader (hub#55) doesn't exist in `abl`, and
+the loader already answers `set:<trial>` with the checksum on `request=trial`
+(GlassineOS/loader). The tests use a simulated reader, which follows blocklist.md's
+acceptance rules, and the loader's reader ported (`test/bootraw`). No board sets `HANDOFF=blocklist`, and none may until blocklist.md's
 "Board keys" conditions hold. Nothing here runs on a device (hub#57).
 
 ## Phases
@@ -47,7 +49,7 @@ Each phase is one pull request, with its failure cases tested.
    record written, then the candidate keys. A cut install leaves at worst a record and no
    candidate.
 2. **Given** a candidate, **when** `reboot-test` runs, **then** it checks FR-007 again,
-   sets `requested` and reboots with `BLOCKLIST_REBOOT_REASON`. A file that moved or
+   sets `requested`, writes `request=trial` into the loader record and reboots. A file that moved or
    changed is refused, and the message names `install`.
 3. **Given** the simulated reader and a record that passes, **then** it returns exactly
    the candidate's bytes. **Given** a boot that fails, hangs or fails its health check,
@@ -63,7 +65,8 @@ Each phase is one pull request, with its failure cases tested.
    or can't run, `no-boot`. A `glassine.handoff_err=` on the command line decides it instead.
 3. **Given** `cancel`, on any boot, **then** the record is cleared with FR-003's check,
    then the candidate keys. The file stays. A clear that fails is logged, and the cancel
-   goes on: without the reason, the record is never read.
+   goes on, after the loader's request is cleared first: a request left behind would start
+   the record once.
 
 ### Story 3: undo (P1, phases 2 and 3)
 
@@ -93,9 +96,9 @@ Each phase is one pull request, with its failure cases tested.
   write, and written back on a mismatch.
 - **FR-004** The packer's limit is `PART_SIZE - 65536` on a board with
   `HANDOFF=blocklist`. Other boards keep `PART_SIZE`.
-- **FR-005** `install` adds to 004's checks: the bootloader (Decision 2), the running
-  kernel's `reboot_modes`, `mode-blocklist` in the candidate's device tree, and
-  userdata's: mounted, not `data=journal`, 4096-byte blocks, no encryption on the
+- **FR-005** `install` adds to 004's checks: the bootloader (Decision 2), the
+  loader (a boot partition in the raw form whose `loader` region is valid, and a loader
+  record that can be read and written), and userdata's: mounted, not `data=journal`, 4096-byte blocks, no encryption on the
   directory. The system partition must have room for the image (FR-009). On a bare boot
   it refuses.
 - **FR-006** An image the bootloader reads, `candidate_img` or `failed_img`, is
@@ -105,8 +108,9 @@ Each phase is one pull request, with its failure cases tested.
   The manifests stay in `state/bootimg/`. Packing happens on userdata, not in `/run`
   (Decision 4).
 - **FR-007** The checks `reboot-test` repeats: the record names `candidate_img`, the
-  extents still pass, and the raw read-back matches. The running kernel still lists the
-  mode, and the battery rule holds (`SWITCH_MIN_CAPACITY`, or a charger).
+  extents still pass, the raw read-back matches, the loader record names the candidate as
+  its trial with the image's sha256, and the loader can still take a request. The battery
+  rule holds (`SWITCH_MIN_CAPACITY`, or a charger).
 - **FR-008** Kept: on userdata, the files of `candidate_img` and `failed_img`
   (Decision 7); on the system partition, those of `current_img`, `previous_img` and
   `writing`. Others are removed (on userdata `chattr -i`, then `rm`), never one a record
@@ -118,16 +122,24 @@ Each phase is one pull request, with its failure cases tested.
   `rollback` or `repair`.
 - **FR-010** In promote, after the verdict of 004's FR-012 and before a deferred
   install: a record that names anything but `candidate_img` is cleared, and so is any
-  record when no candidate is set. That covers a cut accept, a finishing accept, and a
+  record when no candidate is set, with the loader record's `trial`, `trial_rec` and
+  `request` when they name something but the candidate. That covers a cut accept, a finishing accept, and a
   candidate cancelled by `glassine-deploy` (Decision 3). On a board with this hand-off,
   promote therefore reads the record on every boot, before 004's "nothing set" return.
-  That read takes no lock and writes nothing unless a record has to be cleared. Other
+  That read takes no lock and writes nothing unless a record has to be cleared (the
+  loader record is read, and written, only after a block-list record was found). Other
   boards keep the early return.
 - **FR-011** Reasons added to a failed candidate's manifest: `handoff`. It is only a
   label, and the boot that fell back has already happened: if the checks can't run, the
   reason is `no-boot`. `status` is otherwise 004's FR-017.
 - **FR-012** Board keys: blocklist.md's, plus `BLOCKLIST_ABL_PART` (Decision 2). No
   device constant in the tools.
+- **FR-015** The trial: `install` names the candidate in the loader record (`trial`,
+  `trial_rec` = the image's sha256 in hex) and clears a stale `request`; `reboot-test`
+  writes `request=trial` last, alone and twice (both slots hold it), then reboots with a
+  plain reboot, and takes the request back when the reboot doesn't start. Every clear of
+  the block-list record (cancel, fail, accept, promote) clears the loader's trial and
+  request first. No reboot reason and no kernel reboot mode take part.
 - **FR-013** The simulated reader (`test/`) applies blocklist.md's "accepts a record
   only if" list, written from that list and not from the writer's code.
 - **FR-014** `docs/blocklist.md` changes to match Decisions 1, 3, 5 and 7, and its status
@@ -138,8 +150,8 @@ Each phase is one pull request, with its failure cases tested.
 | # | Decision | Why |
 |---|---|---|
 | 1 | Python only in `install`, `reboot-test`, `retry` and the `handoff` label. Nothing in the bootloader, the initramfs or the recovery needs it, and promote's record read and clear on every boot are ash. 004's FR-016 holds | `FIEMAP` is an ioctl with no busybox tool, and those commands already need the packer's Python. blocklist.md has the recovery carry Python for a fresh pack. Decision 5 removes that pack |
-| 2 | `BLOCKLIST_ABL_SHA256` stays as blocklist.md has it, a hash of the whole partition. A new key, `BLOCKLIST_ABL_PART`, names the partition | The design names no partition, and the tools may not hard-code one. **Open, for hub#55:** the Note Air's `abl` is 1 MiB (docs 9d5d1c4, "Stock layout"). If a build is shorter and flashing leaves the old tail, a whole-partition hash differs between devices with the same build. A build's length isn't in the docs or in `abl` (72f107b). The check is a convenience, because an old bootloader ignores the reason and the trial simply fails, so it can be dropped if this proves awkward |
-| 3 | `glassine-deploy`'s cancel-first leaves the record, and promote clears it (FR-010). blocklist.md has `cancel` clear it there too | That path holds the state lock and doesn't read `board.conf`, and it must never block an escape route. A stale record does nothing: only `reboot-test` sets the reason, and it checks the record names the candidate |
+| 2 | `BLOCKLIST_ABL_SHA256` stays as blocklist.md has it, a hash of the whole partition. A new key, `BLOCKLIST_ABL_PART`, names the partition | The design names no partition, and the tools may not hard-code one. **Open, for hub#55:** the Note Air's `abl` is 1 MiB (docs 9d5d1c4, "Stock layout"). If a build is shorter and flashing leaves the old tail, a whole-partition hash differs between devices with the same build. A build's length isn't in the docs or in `abl` (72f107b). The check is a convenience, because an old bootloader answers `baseline` for the trial and it simply fails, so it can be dropped if this proves awkward |
+| 3 | `glassine-deploy`'s cancel-first leaves both records, and promote clears them (FR-010). blocklist.md has `cancel` clear them there too | That path holds the state lock and doesn't read `board.conf`, and it must never block an escape route. A stale block-list record or `trial` does nothing without a request: only `reboot-test` writes one, and it checks the record names the candidate. The window is a request no start has taken yet (blocklist.md, `cancel`) |
 | 4 | Pack on userdata | `/run` already holds the RAM copy of FR-003, and whether it can hold both is open (hub#57) |
 | 5 | Userdata holds only what the bootloader reads. Every image that can go back into the default slot has a copy on the system partition. blocklist.md has all of them on userdata, packed again when lost | The bootloader never reads those copies, so btrfs is fine for them. A seeded image has no recipe and can't be packed again, and it is the one kernel known to work on the device. With this, a format of userdata costs only an untried candidate, and `rollback` and `repair` need neither userdata nor Python. The cost: up to three images on the system partition during an accept, each under 64 MiB, on a 3 GiB partition in today's development layout (docs 9d5d1c4, "Development layout"; free space on a device not measured). The space check in FR-005 and the failure in FR-009 cover a full partition. Boards on `bootpart-test` already keep theirs there |
 | 6 | `repair` is in this ticket, as phase 3 | hub#56 doesn't list it, but blocklist.md does, and `HANDOFF=blocklist` can't be set without it. Carrying it in the recovery image is elsewhere |
@@ -147,7 +159,7 @@ Each phase is one pull request, with its failure cases tested.
 
 ## Not in this feature
 
-- The bootloader reader (hub#55), `mode-blocklist` in `linux`, and the on-device test
+- The bootloader reader (hub#55) and the on-device test
   (hub#57).
 - The recovery image carrying `glassine-bootimg repair`, with a `dd` that has `oflag=direct`
   (checked only on Alpine 3.22's BusyBox 1.37). If it hasn't, the recovery's clear fails,
@@ -164,7 +176,7 @@ Each phase is one pull request, with its failure cases tested.
   changed after `install`, a torn record, a default image that reaches the record area,
   a cut accept or rollback and a finishing boot of each, a failed default-slot write put
   back from RAM, a full system partition at accept, `rollback` and `repair` with userdata
-  formatted, a promote that reads a record with no Python present, a running kernel without the reboot mode, too many extents, unwritten
+  formatted, a promote that reads a record with no Python present, a loader that can't take the request, a request left after a cancel, too many extents, unwritten
   extents, and `reboot-test` during a trial.
 - **SC-002** Extents, immutability and raw read-back run on a real ext4 file system on a
   loop device (`test/root`), not stubs.

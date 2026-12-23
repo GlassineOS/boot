@@ -214,12 +214,15 @@ gd_boot() {
     _gd_m=$1/run/glassine/device-part _gd_d=$1/run/glassine/device _gd_e2=1
     command -v dumpe2fs >/dev/null 2>&1 && command -v debugfs >/dev/null 2>&1 || _gd_e2=0
     if [ $_gd_e2 = 1 ]; then
-        if ! dumpe2fs -h "$2" > /tmp/gd.dumpe2fs 2>/tmp/gd.dumpe2fs.err; then
-            gd_log "$2 can't be read as ext4 ($(grep -v '^dumpe2fs [0-9]' /tmp/gd.dumpe2fs.err | head -n 1)): nothing bound"; return 0
+        # a private directory (mktemp -d, mode 0700), no fixed names in /tmp
+        _gd_t=$(mktemp -d "${GD_TMP:-/tmp}/gd.XXXXXX" 2>/dev/null) || { gd_log "no private temporary directory: nothing bound"; return 0; }
+        if ! dumpe2fs -h "$2" > "$_gd_t/dumpe2fs" 2>"$_gd_t/err"; then
+            gd_log "$2 can't be read as ext4 ($(grep -v '^dumpe2fs [0-9]' "$_gd_t/err" | head -n 1)): nothing bound"; rm -rf "$_gd_t"; return 0
         fi
-        if grep -q '^Filesystem features:.*needs_recovery' /tmp/gd.dumpe2fs; then
-            gd_log "the journal of $2 needs recovery: nothing bound (the seed service replays it)"; return 0
+        if grep -q '^Filesystem features:.*needs_recovery' "$_gd_t/dumpe2fs"; then
+            gd_log "the journal of $2 needs recovery: nothing bound (the seed service replays it)"; rm -rf "$_gd_t"; return 0
         fi
+        rm -rf "$_gd_t"
         debugfs -R 'stat /glassine/manifest' "$2" 2>/dev/null | grep -q '^Inode:' ||
             { gd_log "no seed on $2 yet (the seed service makes it)"; return 0; }
     fi
