@@ -43,11 +43,15 @@ mknod -m 666 "$I/dev/null" c 1 3
 cp /bin/busybox.static "$I/bin/busybox"
 cp /bin/busybox-extras "$I/bin/"
 # musl's loader (busybox-extras and e2fsprogs are dynamic), named after the build's
-# architecture: ld-musl-<arch>.so.1, with libc.musl-<arch>.so.1 a link to it
+# architecture: ld-musl-<arch>.so.1, with libc.musl-<arch>.so.1 a link to it. On
+# 32-bit ARM the two names differ: Alpine's armv7 has the loader ld-musl-armhf.so.1,
+# and its libraries ask for libc.musl-armv7.so.1.
 ARCH=$(apk --print-arch) || { echo "build-initramfs.sh: no apk (not an Alpine)" >&2; exit 1; }
-[ -f "/lib/ld-musl-$ARCH.so.1" ] || { echo "build-initramfs.sh: no /lib/ld-musl-$ARCH.so.1 (musl)" >&2; exit 1; }
-cp "/lib/ld-musl-$ARCH.so.1" "$I/lib/"
-ln -s "ld-musl-$ARCH.so.1" "$I/lib/libc.musl-$ARCH.so.1"
+case $ARCH in armv7) LDARCH=armhf ;; *) LDARCH=$ARCH ;; esac
+LDSO=ld-musl-$LDARCH.so.1
+[ -f "/lib/$LDSO" ] || { echo "build-initramfs.sh: no /lib/$LDSO (musl)" >&2; exit 1; }
+cp "/lib/$LDSO" "$I/lib/"
+ln -s "$LDSO" "$I/lib/libc.musl-$ARCH.so.1"
 install -m 755 "$HERE/initramfs/init" "$I/init"
 # the soft start (specs/013): a cold start keeps it with its assembly (gr_keep)
 install -m 755 "$HERE/initramfs/soft" "$I/soft"
@@ -81,8 +85,11 @@ fi
 for a in insmod watchdog ifconfig seq reboot head sed mount mountpoint flock stat chmod mv mktemp killall blockdev awk sha256sum find sort cut tail grep od cmp tr wc dd pivot_root switch_root readlink; do
     "$I/bin/busybox" --list | grep -qx "$a" || { echo "busybox.static lacks $a" >&2; exit 1; }
 done
+# run by the initramfs's own loader and libraries, without a chroot: a builder that
+# emulates the CPU (BuildKit's emulator) isn't inside a new root
+EXTRAS=$("$I/lib/$LDSO" --library-path "$I/lib:$I/usr/lib" "$I/bin/busybox-extras" --list)
 for a in telnetd udhcpd httpd; do
-    chroot "$I" /bin/busybox-extras --list | grep -qx "$a" || { echo "busybox-extras lacks $a" >&2; exit 1; }
+    echo "$EXTRAS" | grep -qx "$a" || { echo "busybox-extras lacks $a" >&2; exit 1; }
 done
 
 if [ -n "$BOARDF" ]; then
