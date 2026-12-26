@@ -77,7 +77,7 @@ gd_list() {
 gd_part_dev() {
     case $1 in PARTUUID=*)
         command -v gp_dev >/dev/null || { gd_log "$1: no glassine-bootpart.sh to find it by identity"; return 1; }
-        ( GLASSINE_BI_SYSBLOCK=${GD_SYS_BLOCK:-${GLASSINE_BI_SYSBLOCK:-/sys/class/block}} GLASSINE_BI_DEVDIR=/dev
+        ( GLASSINE_BI_SYSBLOCK=${GD_SYS_BLOCK:-${GLASSINE_BI_SYSBLOCK:-/sys/class/block}}; export GLASSINE_BI_DEVDIR=/dev
           gp_dev "$1" || { gd_log "$GP_WHY"; exit 1; }
           echo "$GP_SPEC_DEV" )
         return ;;

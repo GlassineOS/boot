@@ -143,7 +143,7 @@ down
 # --- the protected start of the disk (board.conf WRITE_MIN_SECTOR) ------------------
 # (a loop device is a whole disk, with no start in sysfs: not a partition the board allows)
 mkpool --install-marker; mkud stock; conf
-printf 'WRITE_MIN_SECTOR=38912\n' > $W/board.conf; H1=$(sha $W/ud.img)
+printf 'WRITE_MIN_SECTOR=38912\n' > $W/board.conf
 boot
 ok "userdata not a partition after WRITE_MIN_SECTOR: refused before any write, marker kept" "! GLASSINE_FIRST_START_BOARD=$W/board.conf fs && grep -q 'not a partition whose start is known' $W/fsout && [ -e $RG/system/state/install ] && ! rebooted && has_android"
 down

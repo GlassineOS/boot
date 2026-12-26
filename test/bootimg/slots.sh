@@ -93,7 +93,6 @@ OLD=$(python3 /p/lib/glassine-bootimg-pack $W/board.conf $SYS/modules/7.1.0-old/
     $SYS/boot/initramfs/c1.cpio.gz $W/old.img | sed -n 's/.*ID=\([0-9a-f]*\).*/\1/p')
 dd if=$W/old.img of=$D/mmcblk0p1 conv=notrunc 2>/dev/null
 boot $OLD
-S0=$(sums)
 holds_old() { head -c "$(stat -c %s $W/old.img)" $D/mmcblk0p1 | cmp -s - $W/old.img; }
 ins() { $B install "$1" --dtb reader@aaaa --initramfs c1 >$W/out 2>$W/err; }
 # refused REL TEXT: the install refused with TEXT, neither slot nor state changed

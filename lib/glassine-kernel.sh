@@ -192,7 +192,7 @@ gk_bl_handoff() {
 # 1 = not, said
 gk_slot_ok() {
     [ -n "${WRITE_MIN_SECTOR:-}" ] || return 0
-    gp_write_ok "$1" "$WRITE_MIN_SECTOR" || { log "${GP_WHY:-$1 can't be checked: not written}"; return 1; }
+    gp_write_ok "$1" "$WRITE_MIN_SECTOR" || { log "${GP_WHY:-$1 cannot be checked: not written}"; return 1; }
 }
 
 # gk_read DEV N: the first N bytes of DEV, read with O_DIRECT (the device's
