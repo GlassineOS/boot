@@ -517,6 +517,7 @@ gp_raw_pull() {
 # Test hooks: as gp_boot_dev's.
 gp_raw_dev() {
     [ -z "${GLASSINE_BI_BOOTPART_DEV:-}" ] || { echo "$GLASSINE_BI_BOOTPART_DEV"; return 0; }
+    case $2 in PARTUUID=*) echo "BOOT_PART=$2: the boot partition is found by its GPT name only, not by an identity"; return 1 ;; esac
     if gp_cmdpart glassine.system "$1" >/dev/null; then gp_boot_dev "$1" "$2"; return; fi
     _gp_rn=0 _gp_rd=''
     for _gp_u in "${GLASSINE_BI_SYSBLOCK:-/sys/class/block}"/*/uevent; do
@@ -535,12 +536,49 @@ gp_cmdkey() {
         END { if (n == 1) print v; exit (n == 0 ? 1 : (n == 1 ? 0 : 2)) }'
 }
 
+# gp_id_ok ID: a whole partition identity, in lower case: a GPT unique partition
+# GUID, or an MBR partition's as the kernel gives it, <disk signature, 8 hex
+# digits>-<partition number, 2 hex digits>
+gp_id_ok() {
+    printf '%s\n' "$1" | grep -qxE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{8}-(0[1-9a-f]|[1-9a-f][0-9a-f])'
+}
+
+# gp_dev SPEC: a partition as a setting names it: PARTUUID=<id> or
+# /dev/disk/by-partuuid/<id> is found in sysfs (no udev link needed), anything
+# else is a path and kept. GP_SPEC_DEV the device node. 1 = an identity that isn't
+# one, or that no partition or two carry (GP_WHY).
+gp_dev() {
+    GP_SPEC_DEV=''
+    case $1 in
+    PARTUUID=*) _gp_dg=${1#PARTUUID=} ;;
+    /dev/disk/by-partuuid/*) _gp_dg=${1#/dev/disk/by-partuuid/} ;;
+    *) GP_SPEC_DEV=$1; return 0 ;;
+    esac
+    _gp_dg=$(printf '%s' "$_gp_dg" | tr A-F a-f)
+    gp_id_ok "$_gp_dg" || { GP_WHY="$1 is not a whole partition identity: no partition taken"; return 1; }
+    gp_uuid_dev "$_gp_dg" || { GP_WHY="$1: $GP_WHY: no partition taken"; return 1; }
+    GP_SPEC_DEV=$GP_DEV
+}
+
+# gp_write_ok DEV MIN: DEV may be written where the board keeps the start of the
+# disk untouched (board.conf WRITE_MIN_SECTOR, MIN): empty MIN: yes. Else DEV must
+# be a partition (sysfs has its `start`, in 512-byte sectors) that starts at MIN or
+# later; a whole disk, or anything sysfs can't place, is refused (GP_WHY).
+gp_write_ok() {
+    [ -n "$2" ] || return 0
+    case $2 in *[!0-9]*) GP_WHY="WRITE_MIN_SECTOR=$2 is not a number: nothing written"; return 1 ;; esac
+    _gp_wk=$(readlink -f "$1" 2>/dev/null)
+    _gp_ws=$(cat "${GLASSINE_BI_SYSBLOCK:-/sys/class/block}/${_gp_wk##*/}/start" 2>/dev/null)
+    case $_gp_ws in ''|*[!0-9]*) GP_WHY="$1 is not a partition whose start is known: not written (WRITE_MIN_SECTOR=$2)"; return 1 ;; esac
+    [ "$_gp_ws" -ge "$2" ] || { GP_WHY="$1 starts at sector $_gp_ws, before WRITE_MIN_SECTOR=$2: not written"; return 1; }
+}
+
 # gp_cmdpart KEY CMDLINE: the identity the command line (a file) gives KEY
-# (KEY=PARTUUID=<uuid>, once), in lower case; 1 = none
+# (KEY=PARTUUID=<id>, once; gp_id_ok), in lower case; 1 = none
 gp_cmdpart() {
     _gp_cq=$(gp_cmdkey "$1" "$2") || return 1
     case $_gp_cq in PARTUUID=*) _gp_cq=$(echo "${_gp_cq#PARTUUID=}" | tr A-F a-f) ;; *) return 1 ;; esac
-    echo "$_gp_cq" | grep -qx '[0-9a-f]\{8\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{4\}-[0-9a-f]\{12\}' || return 1
+    gp_id_ok "$_gp_cq" || return 1
     echo "$_gp_cq"
 }
 
@@ -573,9 +611,13 @@ gp_uuid_dev() {
 gp_conf_dev() {
     eval "_gp_cv=\${$1:-}"
     _gp_ck=$(gp_cmdkey "$2" "$3"); _gp_cr=$?
+    if [ -n "$_gp_cv" ]; then
+        gp_dev "$_gp_cv" || { GP_WHY="$1 (deploy.conf): $GP_WHY"; return 1; }
+        _gp_cv=$GP_SPEC_DEV
+    fi
     case $_gp_cr in
     1)
-        [ -n "$_gp_cv" ] && return 0
+        [ -n "$_gp_cv" ] && { eval "$1=\$_gp_cv"; return 0; }
         GP_WHY="$1 is not set (deploy.conf) and this boot's command line has no $2=PARTUUID=<uuid>"
         return 1 ;;
     2) GP_WHY="$2= is given more than once on this boot's command line: no partition taken"; return 1 ;;
@@ -586,6 +628,7 @@ gp_conf_dev() {
     if [ -n "$_gp_cv" ]; then
         [ "$(readlink -f "$_gp_cv" 2>/dev/null)" = "$(readlink -f "$GP_DEV" 2>/dev/null)" ] ||
             { GP_WHY="$1=$_gp_cv (deploy.conf) is not the partition this boot's $2=PARTUUID=$_gp_cu names ($GP_DEV)"; return 1; }
+        eval "$1=\$_gp_cv"
         return 0
     fi
     eval "$1=\$GP_DEV"
@@ -599,6 +642,7 @@ gp_conf_dev() {
 # (/sys/class/block), GLASSINE_BI_DEVDIR (/dev).
 gp_boot_dev() {
     [ -z "${GLASSINE_BI_BOOTPART_DEV:-}" ] || { echo "$GLASSINE_BI_BOOTPART_DEV"; return 0; }
+    case $2 in PARTUUID=*) echo "BOOT_PART=$2: the boot partition is found by its GPT name only, not by an identity"; return 1 ;; esac
     _gp_su=$(gp_cmdpart glassine.system "$1") || { echo "this boot's command line names no system partition (glassine.system=PARTUUID=)"; return 1; }
     gp_uuid_dev "$_gp_su" || { echo "the system partition: $GP_WHY"; return 1; }
     _gp_sd=$(cd -P "$GP_PDIR/.." && pwd -P) || { echo "the system partition $_gp_su has no disk"; return 1; }
@@ -611,7 +655,15 @@ gp_boot_dev() {
     echo "$_gp_bd"
 }
 
-# gp_le DEV OFFSET N, gp_part_uuid DIR: as the initramfs's le and part_uuid
+# gp_le DEV OFFSET N, gp_mbr_uuid DEV PARTN DIR LBSIZE, gp_part_uuid DIR: as the
+# initramfs's le, mbr_uuid and part_uuid
+gp_mbr_uuid() {
+    [ "$(gp_le "$1" 510 2)" = 43605 ] && [ "$2" -ge 1 ] && [ "$2" -le 4 ] || return 1
+    _gp_me=$((446 + ($2 - 1) * 16))
+    case $(gp_le "$1" $((_gp_me + 4)) 1) in ''|0|238) return 1 ;; esac     # empty, or a GPT's protective entry
+    [ "$(gp_le "$1" $((_gp_me + 8)) 4)" = "$(( $(cat "$3/start" 2>/dev/null || echo -1) * 512 / $4 ))" ] || return 1
+    printf '%08x-%02x\n' "$(gp_le "$1" 440 4)" "$2"
+}
 gp_le() { od -An -v -tu1 -j "$2" -N "$3" "$1" 2>/dev/null | awk 'BEGIN { m = 1 } { for (i = 1; i <= NF; i++) { v += $i * m; m *= 256 } } END { if (m > 1) printf "%.0f\n", v }'; }
 gp_part_uuid() {
     _gp_qu=$(sed -n 's/^PARTUUID=//p' "$1/uevent" 2>/dev/null | head -n 1)
@@ -623,7 +675,7 @@ gp_part_uuid() {
     _gp_dv=${GLASSINE_BI_DEVDIR:-/dev}/$_gp_dn
     [ -n "$_gp_dn" ] && [ -r "$_gp_dv" ] || return 1
     _gp_lb=$(cat "$_gp_pd/queue/logical_block_size" 2>/dev/null); _gp_lb=${_gp_lb:-512}
-    [ "$(dd if="$_gp_dv" bs=1 skip="$_gp_lb" count=8 2>/dev/null)" = "EFI PART" ] || return 1
+    [ "$(dd if="$_gp_dv" bs=1 skip="$_gp_lb" count=8 2>/dev/null)" = "EFI PART" ] || { gp_mbr_uuid "$_gp_dv" "$_gp_pn" "$1" "$_gp_lb"; return; }
     _gp_el=$(gp_le "$_gp_dv" $((_gp_lb + 72)) 8) _gp_en=$(gp_le "$_gp_dv" $((_gp_lb + 80)) 4) _gp_es=$(gp_le "$_gp_dv" $((_gp_lb + 84)) 4)
     [ -n "$_gp_el" ] && [ -n "$_gp_en" ] && [ -n "$_gp_es" ] && [ "$_gp_pn" -ge 1 ] && [ "$_gp_pn" -le "$_gp_en" ] && [ "$_gp_es" -ge 128 ] || return 1
     _gp_eo=$((_gp_el * _gp_lb + (_gp_pn - 1) * _gp_es))

@@ -140,6 +140,14 @@ H0=$(sha $W/ud.img) K0=$(pool_kib)
 ok "two bases: refused (exit 1), the pool not grown, userdata untouched, marker kept" "! fs && grep -q 'more than one base' $W/fsout && [ \$(pool_kib) = $K0 ] && [ -e $RG/userdata/android.txt ] && [ -e $RG/system/state/install ] && ! rebooted"
 down
 
+# --- the protected start of the disk (board.conf WRITE_MIN_SECTOR) ------------------
+# (a loop device is a whole disk, with no start in sysfs: not a partition the board allows)
+mkpool --install-marker; mkud stock; conf
+printf 'WRITE_MIN_SECTOR=38912\n' > $W/board.conf; H1=$(sha $W/ud.img)
+boot
+ok "userdata not a partition after WRITE_MIN_SECTOR: refused before any write, marker kept" "! GLASSINE_FIRST_START_BOARD=$W/board.conf fs && grep -q 'not a partition whose start is known' $W/fsout && [ -e $RG/system/state/install ] && ! rebooted && has_android"
+down
+
 # --- a garbage userdata, a reserve at its end -----------------------------------
 mkpool --install-marker; mkud garbage; RESERVE=16 conf
 ok "garbage userdata: bare boot, nothing mounted from it" "boot && [ \"\$(booted)\" = bare:b1 ] && ! mountpoint -q $RG/userdata"

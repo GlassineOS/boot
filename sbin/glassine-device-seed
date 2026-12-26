@@ -61,6 +61,9 @@ SEED=$RUN/device
 MNT=$RUN/device-part
 # shellcheck source=../lib/glassine-device.sh
 . "$LIB" || { echo "glassine-device-seed: cannot read $LIB" >&2; exit 2; }
+# for a DEVICE_PART named by identity (PARTUUID=, gd_part_dev)
+# shellcheck source=../lib/glassine-bootpart.sh
+[ ! -r "${LIB%/*}/glassine-bootpart.sh" ] || . "${LIB%/*}/glassine-bootpart.sh"
 
 say() {
 	echo "glassine-device-seed: $*" >&2

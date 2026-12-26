@@ -90,6 +90,7 @@ check:
 	sh test/seed/test.sh
 	sh test/devmode/test.sh
 	sh test/reboot/test.sh
+	sh test/identity/test.sh
 	sh test/openrc/test.sh
 
 clean:

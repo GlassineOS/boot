@@ -75,7 +75,24 @@ BLOCKLIST_ABL_PART=${BLOCKLIST_ABL_PART:-} BLOCKLIST_ABL_SHA256=${BLOCKLIST_ABL_
 USERDATA_PART=${USERDATA_PART:-} USERDATA_PREFIX=${USERDATA_PREFIX:-media/glassine}
 SWITCH_MIN_CAPACITY=${SWITCH_MIN_CAPACITY:-30}
 GK_BLDEV=${GLASSINE_BI_RECORD_DEV:-/dev/disk/by-partlabel/$BLOCKLIST_RECORD_PART}
-GK_UDDEV=${GLASSINE_BI_USERDATA_DEV:-${USERDATA_DEV:-/dev/disk/by-partlabel/$USERDATA_PART}}
+# a slot or userdata named by identity (PARTUUID=<id>, or its by-partuuid path):
+# found in sysfs (gp_dev). One that can't be found leaves no device, the reason
+# kept (GK_DEVWHY) and every command that would use a slot refused (gk_handoff)
+GK_DEVWHY=''
+if command -v gp_dev >/dev/null 2>&1; then
+    for _gk_v in TESTDEV DEFDEV; do
+        eval "_gk_s=\${$_gk_v:-}"
+        if [ -z "$_gk_s" ]; then continue; fi
+        if gp_dev "$_gk_s"; then eval "$_gk_v=\$GP_SPEC_DEV"
+        else GK_DEVWHY="$_gk_v ($_gk_s): $GP_WHY"; log "$GK_DEVWHY"; eval "$_gk_v=''"; fi
+    done
+fi
+case $USERDATA_PART in PARTUUID=*) _gk_s=$USERDATA_PART ;; *) _gk_s=/dev/disk/by-partlabel/$USERDATA_PART ;; esac
+_gk_s=${USERDATA_DEV:-$_gk_s}
+if command -v gp_dev >/dev/null 2>&1; then
+    if gp_dev "$_gk_s"; then _gk_s=$GP_SPEC_DEV; else log "userdata: $GP_WHY"; _gk_s=''; fi
+fi
+GK_UDDEV=${GLASSINE_BI_USERDATA_DEV:-$_gk_s}
 # userdata named by this boot's glassine.userdata=PARTUUID= (010 FR-051): the
 # partition it names (gp_conf_dev, lib/glassine-bootpart.sh; a USERDATA_DEV of
 # deploy.conf must be the same one). Not found: no device, so every check of the
@@ -146,7 +163,7 @@ gk_partname() {
 # gk_handoff: the board's hand-off can take a candidate (FR-007, FR-008)
 gk_handoff() {
     case "$HANDOFF" in
-    bootpart-test) ;;
+    bootpart-test) [ -z "$GK_DEVWHY" ] || die "$GK_DEVWHY" ;;
     '') die "kernel updates are paused on this board (no HANDOFF in $BOARD)" ;;
     blocklist) gk_bl_handoff; return 0 ;;
     uefi) return 0 ;;
@@ -155,10 +172,15 @@ gk_handoff() {
     [ -n "$TESTDEV" ] && [ -n "$DEFDEV" ] || die "no TEST_DEV/DEFAULT_DEV in $BOARD"
     [ "$(gk_partname "$TESTDEV")" != recovery ] ||
         die "TEST_DEV is the recovery partition: bootpart-test needs a spare slot (the recovery stays the recovery)"
+    [ "$(readlink -f "$TESTDEV")" != "$(readlink -f "$DEFDEV")" ] || die "TEST_DEV and DEFAULT_DEV are the same partition"
+    gk_slot_ok "$TESTDEV" && gk_slot_ok "$DEFDEV" || die "the slots in $BOARD can't be written: nothing changed"
 }
 
 # gk_bl_handoff: the board's keys for the block-list hand-off are coherent
 gk_bl_handoff() {
+    case "$USERDATA_PART$BLOCKLIST_RECORD_PART$BLOCKLIST_ABL_PART" in
+    *PARTUUID=*) die "HANDOFF=blocklist names partitions by their GPT names (USERDATA_PART, BLOCKLIST_*_PART in $BOARD): an identity (PARTUUID=) is not supported" ;;
+    esac
     [ -n "$DEFDEV" ] || die "no DEFAULT_DEV in $BOARD"
     [ -n "$(readlink -f "$GK_BLDEV")" ] && [ "$(readlink -f "$GK_BLDEV")" = "$(readlink -f "$DEFDEV")" ] ||
         die "BLOCKLIST_RECORD_PART in $BOARD is not the default slot"
@@ -166,6 +188,13 @@ gk_bl_handoff() {
 }
 
 # --- reading and writing slots -----------------------------------------------
+# gk_slot_ok DEV: DEV may be written (board.conf WRITE_MIN_SECTOR, gp_write_ok);
+# 1 = not, said
+gk_slot_ok() {
+    [ -n "${WRITE_MIN_SECTOR:-}" ] || return 0
+    gp_write_ok "$1" "$WRITE_MIN_SECTOR" || { log "${GP_WHY:-$1 can't be checked: not written}"; return 1; }
+}
+
 # gk_read DEV N: the first N bytes of DEV, read with O_DIRECT (the device's
 # bytes, never the page cache)
 gk_read() { dd if="$1" bs=4096 count=$((($2 + 4095) / 4096)) iflag=direct 2>/dev/null | head -c "$2"; }
@@ -205,6 +234,8 @@ gk_wait_dev() {
 # whole image, the header included). One retry. 0 = DEV holds IMG.
 gk_put() {
     _n=$(stat -c %s "$1") _sha=$(gk_sha "$1")
+    gk_wait_dev "$2"
+    gk_slot_ok "$2" || return 1
     touch "$TMP/glassine-bootimg.writing"       # the service's stop waits for it
     for _try in 1 2; do
         gk_wait_dev "$2"
@@ -281,6 +312,7 @@ gk_bl_id() {
 # record. The image's bytes are kept in RAM and compared after the write; on a
 # mismatch they go back and the write counts as failed. 0 = the record is FILE.
 gk_bl_put() {
+    gk_slot_ok "$1" || return 1
     _bb=$(gk_bl_block "$1") || { log "record: cannot place the record in $1"; return 1; }
     [ "$(stat -c %s "$2" 2>/dev/null)" = 4096 ] || { log "record: $2 is not 4096 bytes"; return 1; }
     gk_ram "$1" || { log "record: $1 holds no boot image to keep: the record is not written"; return 1; }
