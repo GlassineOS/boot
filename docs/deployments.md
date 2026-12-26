@@ -836,7 +836,10 @@ See [`conf/deploy.conf.example`](../conf/deploy.conf.example): `SYSTEM_DEV`,
 
 `SYSTEM_DEV` and `USERDATA_DEV` are paths of the two partitions, for a machine whose
 device description fixes the partition names (one disk, its names unique): a name such
-as `/dev/disk/by-partlabel/<name>` is then safe. A PC's `deploy.conf` leaves both empty:
+as `/dev/disk/by-partlabel/<name>` is then safe. On a disk without names they are
+`PARTUUID=<id>` ([boot.md](boot.md#partitions-by-identity)), resolved to the device node
+when a command needs it; an identity that no partition or two carry is refused like a
+missing one. A PC's `deploy.conf` leaves both empty:
 a PC can hold several disks with partitions of the same names (an install medium, a
 clone, a second installation), and a name points at whichever disk the system saw
 last. Each empty one is then the partition its key on this boot's command line names,

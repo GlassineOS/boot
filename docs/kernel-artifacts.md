@@ -120,7 +120,9 @@ except:
   `config_sha256` are empty.
 - **Its image is named by `image`** in the record: `vmlinuz` for an x86 EFI stub, which
   UEFI firmware starts as an application. A hand-off kind takes only the image it can
-  start: the kinds with a packed boot image take `Image.gz` and refuse another, the
+  start: the kinds with a packed boot image take `Image.gz` and refuse another (but
+  `bootpart-test` also takes a 32-bit ARM `zImage`,
+  [016](../specs/016-numbered-boot-slots/spec.md)), the
   `uefi` kind takes an EFI stub ([004](../specs/004-kernel-records/spec.md), FR-018).
 - **Its firmware is the distribution's firmware packages**, as the build installed them
   at their locked versions: `firmware/` holds their files, with the license files of
@@ -519,7 +521,7 @@ Every record is `key=value`, one per line, the format of the state files
 |---|---|
 | `release` | the release |
 | `source` | `URL@COMMIT`, or `<distribution>:<package>=<version>` for a distribution's kernel |
-| `image` | the kernel image's file name in `modules/<release>/`: `Image.gz` (also when absent) or `vmlinuz` |
+| `image` | the kernel image's file name in `modules/<release>/`: `Image.gz` (also when absent), `zImage` (32-bit ARM, `bootpart-test` only) or `vmlinuz` |
 | `builder` | the builder image, `<image>@sha256:<64 hex>`, as `<cfg6>` uses it |
 | `layout` | the build's tree layout version, as `<cfg6>` uses it |
 | `config_sha256` | of the final `.config` |
@@ -633,8 +635,19 @@ Where the hand-off needs a boot image, `lib/glassine-bootimg-pack` packs it on t
 with header fields from `board.conf`.
 `images` keeps each device's target description, and its boot section **is** that
 `board.conf`, verbatim; nothing is taken from a reference image. In the deployments layout
-the packer takes the kernel from `modules/<release>/Image.gz` and the device tree and
-initramfs from `boot/`, not from the base.
+the packer takes the kernel from `modules/<release>/Image.gz` (or `zImage`) and the device
+tree and initramfs from `boot/`, not from the base. The device tree is appended to either.
+A zImage's release is read from its compressed payload (gzip, xz, or lzo through `lzop`),
+which must be complete. The command line is held to `CMDLINE_MAX` and `CMDLINE_MAX_WORDS`
+([boot.md](boot.md#board-keys)); the partition identities are in the image's board.conf,
+not on the command line.
+
+On a device with numbered slots ([016](../specs/016-numbered-boot-slots/spec.md); nothing
+of it has run on the device, and the bootloader's one-time start of the second partition
+is **not yet shown on hardware**), `DEFAULT_DEV` and `TEST_DEV` are two partitions, the
+reason in `TEST_REBOOT_REASON` starts the second once, and both must start at or after
+`WRITE_MIN_SECTOR`. A cut write of the default slot leaves such a device unable to start
+on its own.
 
 On `uefi` the image is a kernel set, and nothing is packed into a boot image: the set's
 initramfs is one file made of the kernel's microcode archives

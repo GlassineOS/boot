@@ -28,7 +28,7 @@ the deployment's layers on userdata) and manages them with `glassine-deploy`:
 
 | Path | What |
 |---|---|
-| `initramfs/init`, `build-initramfs.sh` | the boot initramfs and its reproducible build |
+| `initramfs/init`, `build-initramfs.sh` | the boot initramfs and its reproducible build (arm64, armv7, x86-64) |
 | `sbin/glassine-bootimg` | stages, tests, promotes and rolls back kernels |
 | `lib/glassine-bootimg-pack` | packs a header-v0 Android boot image from the board config |
 | `openrc/glassine-bootimg-promote` | gives the verdict on a test boot |

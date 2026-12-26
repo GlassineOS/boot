@@ -15,10 +15,10 @@ image):
 
 | Key | Default | Meaning |
 |---|---|---|
-| `ROOT_PART` | — | GPT name of the root (plain) or of the system partition (deployments) |
+| `ROOT_PART` | — | the root (plain) or the system partition (deployments): its GPT name, or `PARTUUID=<id>` ("Partitions by identity") |
 | `ROOT_FSTYPE` | `ext4` | its file system |
 | `ROOT_LAYOUT` | `plain` | `plain` or `deployments` |
-| `USERDATA_PART` | — | GPT name of userdata (deployments) |
+| `USERDATA_PART` | — | userdata (deployments): GPT name or `PARTUUID=<id>` |
 | `USERDATA_PREFIX` | `media/glassine` | the directory on userdata, the same value as deploy.conf's |
 | `HANDOFF` | empty | how a new kernel reaches the bootloader in the deployments layout: `bootpart-test`, `blocklist` (no board sets it yet: [blocklist.md](blocklist.md#board-keys)), `uefi` (a PC: [boot-partition.md](boot-partition.md)), empty = kernel updates paused ([kernel-artifacts.md](kernel-artifacts.md)) |
 | `BOOT_FORM` | empty | where the loader record is: empty, the FAT boot partition with `HANDOFF=uefi` and none otherwise; `raw`, the raw boot partition of a machine whose parent bootloader starts the loader ([boot-partition.md](boot-partition.md#the-running-systems-writer), specs/012); never with `HANDOFF=uefi` |
@@ -27,7 +27,23 @@ image):
 | `DEVICE` | — | the device name of the board's device trees (`<device>@<id>`), for `glassine-bootimg install` |
 | `DEVMODE_ADDR`, `DEVMODE_NETMASK`, `DEVMODE_DHCP_START`, `DEVMODE_DHCP_END`, `USB_VENDOR`, `USB_PRODUCT`, `USB_MANUFACTURER` | — | developer mode (`glassine.devmode=usb` only): the USB network's address and developer range, in the initramfs (telnet, HTTP) and in the booted system (`glassine-devmode`: SSH with the developer folder's keys; README, "Developer mode") |
 | `WATCHDOGS` | `/dev/watchdog:20` | the hardware watchdogs, `DEVICE:SECONDS` space-separated: the initramfs starts a busybox watchdog daemon for each (petting every 5 s; a device whose driver still probes gets 3 s); the soft restart (`glassine-restart`, `soft`) and the hibernation step keep or stop every one of them (`lib/glassine-watchdog.sh`) |
-| `DEVICE_PART` | empty | GPT name of the ext4 partition that holds the device seed (`glassine/`); empty = no device data ([kernel-artifacts.md](kernel-artifacts.md#device-data-files-from-the-device-itself)) |
+| `WRITE_MIN_SECTOR` | empty | the lowest first sector (512 bytes) a slot or userdata may start at: nothing before it, and nothing that isn't a partition, is written by `glassine-bootimg` or formatted by the first start; empty = no bound ([016](../specs/016-numbered-boot-slots/spec.md) FR-011) |
+| `CMDLINE_MAX`, `CMDLINE_MAX_WORDS` | empty | the bootloader's limits of a boot image's command line, in characters (inclusive) and words, `glassine.img=` counted: the packer refuses a longer one, and with either set a `;`, `$`, quote or backslash |
+| `DEVICE_PART` | empty | GPT name or `PARTUUID=<id>` of the ext4 partition that holds the device seed (`glassine/`); empty = no device data ([kernel-artifacts.md](kernel-artifacts.md#device-data-files-from-the-device-itself)) |
+
+### Partitions by identity
+
+A partition table without names (MBR) has no `PARTNAME` and no `by-partlabel`. There
+`ROOT_PART`, `USERDATA_PART`, `DEVICE_PART`, `DEFAULT_DEV`, `TEST_DEV` and deploy.conf's
+`SYSTEM_DEV`/`USERDATA_DEV` take `PARTUUID=<id>` (the last four also the path
+`/dev/disk/by-partuuid/<id>`, resolved without udev). `<id>` is a GPT unique partition
+GUID, or the MBR form `<8 hex disk signature>-<2 hex partition number>`, as the kernel
+writes it. It is read from the uevent's `PARTUUID=`, else from the disk's own table, and
+must name exactly one partition. Whoever writes the MBR picks the signature: a fixed one
+makes the identities the same on every unit, so they can stand in board.conf.
+
+`BOOT_PART` and the `blocklist` hand-off's partitions are found by GPT name only, and
+`glassine-slot` works on GPT A/B slots: they don't serve such a device.
 
 The booted system reads the same keys from `/etc/glassine-bootimg/board.conf`, which the
 image builder installs (the seed tool takes `DEVICE_PART` from there, `glassine-devmode`
@@ -43,17 +59,17 @@ refused (no partition taken, no request).
 | Key | Meaning |
 |---|---|
 | `glassine.img=<id>` | the image this boot runs, 16 hex digits: the id of its image record ([kernel-artifacts.md](kernel-artifacts.md#kernel-records-trials-and-hand-off)) |
-| `glassine.system=PARTUUID=<uuid>` | the system partition (deployments layout), by its GPT unique partition identity, lower case (compared in lower case). When given, it is used in place of `ROOT_PART`, and a partition of that name with another identity is never taken: a value that isn't `PARTUUID=` and a whole identity, or an identity no partition has, finds no partition, and so does one that two partitions carry (a cloned disk). The initramfs reads a partition's identity from the kernel's uevent (`PARTUUID=`, where the kernel gives it; Linux 6.12 doesn't), else from the disk's primary GPT entry of that partition's number, taken only when the entry's first block is the partition's start. It waits as long as for a name (15 s) |
+| `glassine.system=PARTUUID=<uuid>` | the system partition (deployments layout), by its partition identity (the GPT GUID, or the MBR form of "Partitions by identity"), lower case (compared in lower case). When given, it is used in place of `ROOT_PART`, and a partition of that name with another identity is never taken: a value that isn't `PARTUUID=` and a whole identity, or an identity no partition has, finds no partition, and so does one that two partitions carry (a cloned disk). The initramfs reads a partition's identity from the kernel's uevent (`PARTUUID=`, where the kernel gives it; Linux 6.12 doesn't), else from the disk's primary GPT entry of that partition's number, taken only when the entry's first block is the partition's start. It waits as long as for a name (15 s) |
 | `glassine.userdata=PARTUUID=<uuid>` | userdata, the same way, in place of `USERDATA_PART` |
 | `glassine.deploy.once=<deployment id>` | the one-shot deployment request ([010](../specs/010-uefi-deployments/spec.md) FR-042 to FR-047): start this deployment for this boot only, in place of the pick, with no state written. Only the boot chain adds it, for one start; it is never part of a stored command line. What the initramfs does with it is in "Deployments layout", step 3 |
 
-In the plain layout the identities are not read: `ROOT_PART` is found by its name.
+In the plain layout these keys are not read: `ROOT_PART` is found by its board value.
 The running system's tools that work on the two partitions after the initramfs
 (`glassine-deploy`, the first start, hibernation, the shutdown's read-only step,
 `glassine-bootimg`'s userdata) find them
 by the same two keys where `deploy.conf` names neither, under the same rules
 ([deployments.md](deployments.md#which-partitions)).
-`DEVICE_PART` is always found by its name.
+`DEVICE_PART` is found by its board value only.
 
 A machine whose partition names are unique to it by construction (a device with one
 disk) passes no identities. A PC's kernel sets always carry both
@@ -117,6 +133,9 @@ steps from `lib/glassine-root.sh`:
    - The deployment is picked (one try used) and assembled with its modules
      subvolume for `uname -r`. On a trial or a finishing boot, current is assembled
      instead, with no pick and no deployment try.
+   - With `HANDOFF=bootpart-test` and an empty `DEFAULT_ROLE_MATCH` (a bootloader that
+     marks neither slot), a trial that fails before `switch_root` reboots at once: the
+     trial slot was started once, so this is the old default.
    - With `glassine.deploy.once=<id>`, that deployment is assembled in place of the
      pick, for this start only: no try used or given back, `state/deploy` not written
      (also not when it names the candidate). It is dropped with a message, and the
