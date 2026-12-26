@@ -105,7 +105,7 @@ boot_modules() {
 }
 boot_modules
 
-BOOT_FORM='' BOOT_PART=glassine-boot ROOT_PART='' ROOT_FSTYPE=ext4 ROOT_LAYOUT=plain USERDATA_PART='' USERDATA_PREFIX=media/glassine DEVICE_PART='' DEFAULT_ROLE_MATCH='' DEVMODE_ADDR='' DEVMODE_NETMASK=255.255.255.0
+BOOT_FORM='' BOOT_PART=glassine-boot ROOT_PART='' ROOT_FSTYPE=ext4 ROOT_LAYOUT=plain USERDATA_PART='' USERDATA_PREFIX=media/glassine DEVICE_PART='' HANDOFF='' DEFAULT_ROLE_MATCH='' DEVMODE_ADDR='' DEVMODE_NETMASK=255.255.255.0
 DEVMODE_DHCP_START='' DEVMODE_DHCP_END='' USB_VENDOR=0x1d6b USB_PRODUCT=0x0104 USB_MANUFACTURER=GlassineOS
 if [ -r "$BOARD" ]; then
     # shellcheck source=/dev/null
@@ -516,7 +516,13 @@ fi
 # No developer mode: never a listener on USB (no telnetd/httpd/udhcpd, no gadget).
 if [ $DEVMODE != 1 ]; then
     boot_default
-    if [ $DEFAULT = 1 ]; then
+    # A bootloader that marks neither slot (no DEFAULT_ROLE_MATCH) starts a kernel
+    # trial as a default boot: it must not stay off. It started the trial slot once,
+    # so a restart is the old default.
+    if [ $DEFAULT = 1 ] && [ "$KBOOT" = trial ] && [ "$HANDOFF" = bootpart-test ] && [ -z "$DEFAULT_ROLE_MATCH" ]; then
+        logerr "the kernel trial FAILED before switch_root: back to the default slot"
+        sync; reboot -f
+    elif [ $DEFAULT = 1 ]; then
         logerr "default boot FAILED (no developer mode: no USB shell): power off in 60 s"
         sleep 60; sync; poweroff -f
     else

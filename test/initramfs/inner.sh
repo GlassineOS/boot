@@ -206,6 +206,59 @@ export GLASSINE_BI_TEST=1 GLASSINE_BI_AFTER_PUT='case $2 in 65536|81920) printf 
 run raw-ro "panic=5 rdinit=/init glassine.return=3 _kip_initramfs" /raw.conf
 unset GLASSINE_BI_TEST GLASSINE_BI_AFTER_PUT
 ok "raw: a record that can't be written: deploy_once not taken (it would repeat)" "grep -q \"deploy_once=d9 in the loader record can't be cleared\" /kmsg.raw-ro && ! grep -q 'deployment request d9' /kmsg.raw-ro"
+# --- a partition table with no names (specs/016): the board names its partitions
+# by identity, the MBR form; from the uevent, or from the disk's MBR (6.12)
+export GLASSINE_INIT_LIB=/m/lib
+apk add -q sfdisk >/dev/null 2>&1
+MS=5a0c3e7d
+SB4=/sysblock4; mkdir -p $SB4/devices/mmc/queue /devdir4
+truncate -s 64M /devdir4/mmc
+printf 'label: dos\nlabel-id: 0x%s\nstart=38912, size=8192\nstart=47104, size=8192\nstart=55296, size=16384\nstart=71680, size=16384\n' $MS | sfdisk -q /devdir4/mmc >/dev/null
+printf 'DEVNAME=mmc\n' > $SB4/devices/mmc/uevent; echo 512 > $SB4/devices/mmc/queue/logical_block_size; ln -s devices/mmc $SB4/mmc
+mbr() {     # mbr [uevent]: the four partitions, with PARTUUID= in the uevent or not
+    n=1
+    for st in 38912 47104 55296 71680; do
+        mkdir -p $SB4/devices/mmc/mmcp$n
+        { printf 'DEVNAME=mmcp%s\nPARTN=%s\n' $n $n; [ -z "$1" ] || echo "PARTUUID=$MS-0$n"; } > $SB4/devices/mmc/mmcp$n/uevent
+        echo $st > $SB4/devices/mmc/mmcp$n/start; ln -sfn devices/mmc/mmcp$n $SB4/mmcp$n; n=$((n + 1))
+    done
+}
+printf 'ROOT_PART=PARTUUID=%s-03\nROOT_FSTYPE=btrfs\nROOT_LAYOUT=deployments\nUSERDATA_PART=PARTUUID=%s-04\n' $MS $MS > /mbr.conf
+export GLASSINE_INIT_SYSBLOCK=$SB4 GLASSINE_INIT_DEVDIR=/devdir4
+for how in uevent table; do
+    if [ $how = uevent ]; then mbr y; else mbr ''; fi
+    run mbr-$how "panic=10 rdinit=/init" /mbr.conf
+    ok "MBR ($how): the board's ROOT_PART=PARTUUID= and USERDATA_PART= found" "grep -q 'root partition PARTUUID=$MS-03 is /dev/mmcp3' /kmsg.mbr-$how && ! grep -q 'userdata .* not found' /kmsg.mbr-$how"
+    run mbr-key-$how "panic=10 rdinit=/init glassine.system=PARTUUID=$MS-01" /mbr.conf
+    ok "MBR ($how): glassine.system= in the MBR form" "grep -q 'root partition glassine.system=PARTUUID=$MS-01 is /dev/mmcp1' /kmsg.mbr-key-$how"
+done
+mbr y
+sed 's/-03/-07/; s/-04/-08/' /mbr.conf > /mbr-none.conf
+run mbr-none "panic=10 rdinit=/init" /mbr-none.conf
+ok "MBR: an identity no partition has: none taken, powers off" "grep -q 'root partition PARTUUID=$MS-07 not found' /kmsg.mbr-none && ! grep -q 'is /dev/' /kmsg.mbr-none && grep -q '^poweroff -f' /calls.mbr-none"
+sed "s/^ROOT_PART=.*/ROOT_PART=PARTUUID=$MS/" /mbr.conf > /mbr-bad.conf
+run mbr-bad "panic=10 rdinit=/init" /mbr-bad.conf
+ok "MBR: an identity that isn't whole (the disk signature alone): refused" "grep -q 'PARTUUID=$MS is not a whole partition identity: no partition taken' /kmsg.mbr-bad && ! grep -q 'is /dev/' /kmsg.mbr-bad"
+printf 'DEVNAME=mmcp9\nPARTN=3\nPARTUUID=%s-03\n' $MS > /tmp/u9; mkdir -p $SB4/devices/mmc/mmcp9; cp /tmp/u9 $SB4/devices/mmc/mmcp9/uevent; ln -s devices/mmc/mmcp9 $SB4/mmcp9
+run mbr-two "panic=10 rdinit=/init" /mbr.conf
+ok "MBR: two partitions carry it: none taken" "grep -q '2 partitions carry it: none taken' /kmsg.mbr-two && ! grep -q 'is /dev/' /kmsg.mbr-two"
+rm -r $SB4/mmcp9 $SB4/devices/mmc/mmcp9
+
+# a kernel trial on a board whose bootloader marks neither slot: a start that fails
+# restarts (the old default starts again) instead of staying off. The system
+# partition's state is what the (stubbed) look-only mount would show.
+P=/run/glassine-root/peek; mkdir -p $P/state; echo version=1 > $P/state/format
+IMG=0123456789abcdef
+printf 'current=1\ncandidate=2\ncandidate_img=%s\ntries=1\n' $IMG > $P/state/kernel
+{ cat /mbr.conf; echo HANDOFF=bootpart-test; echo "DEFAULT_ROLE_MATCH=''"; } > /trial.conf
+run trial "panic=10 rdinit=/init glassine.img=$IMG" /trial.conf
+ok "no roles: a failed kernel trial restarts" "grep -q 'the kernel candidate.s trial' /kmsg.trial && grep -q 'the kernel trial FAILED before switch_root' /kmsg.trial && grep -q '^reboot -f' /calls.trial && ! grep -q '^poweroff' /calls.trial"
+run trial-not "panic=10 rdinit=/init glassine.img=fedcba9876543210" /trial.conf
+ok "no roles: a failed start that is no trial powers off as before (no loop)" "grep -q '^poweroff -f' /calls.trial-not && ! grep -q '^reboot' /calls.trial-not"
+{ cat /mbr.conf; echo HANDOFF=uefi; echo "DEFAULT_ROLE_MATCH=''"; } > /trial-uefi.conf
+run trial-uefi "panic=10 rdinit=/init glassine.img=$IMG" /trial-uefi.conf
+ok "another hand-off: as before (powers off)" "grep -q '^poweroff -f' /calls.trial-uefi && ! grep -q '^reboot' /calls.trial-uefi"
+rm -rf /run/glassine-root
 unset GLASSINE_INIT_SYSBLOCK GLASSINE_INIT_LIB GLASSINE_INIT_DEVDIR
 
 # --- boot modules (an archive appended for this kernel, for another, none) ---
