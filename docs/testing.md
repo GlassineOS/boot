@@ -32,6 +32,18 @@ they find by name, and outside one they would find the device's real one.
 CI (`.github/workflows/test.yml`) runs them, all but `test/bootraw` and `test/features` (`test/root`, `test/firststart`, `test/replay`, `test/blocklist`, `test/bootpart`, `test/seed` and `test/restart` need a privileged Docker, `test/replay` also the network) and also builds the initramfs twice and
 compares the two (reproducible), on arm64 and on x86-64, and runs `test/modules` on both.
 
+`test/qemu/armv7.sh OUTDIR` (not in `make check`; needs a buildx builder for `linux/arm/v7`,
+no privileges, no loop devices) runs the lifecycle of a device with numbered slots
+([016](../specs/016-numbered-boot-slots/spec.md)) on an emulated 32-bit ARM machine: the
+initramfs built as armv7, Alpine's `linux-virt` and `linux-lts` zImages, an MBR disk with
+the partitions found by `PARTUUID=`, and `glassine-bootimg` in the guest. The script stands
+in for the bootloader (slot 1, or slot 2 once after the reason `recovery`). Nine boots:
+install and trial, accept, a trial whose start disk panics, one that fails in the initramfs
+and restarts, an unhealthy one; each ends on the last good kernel. The drivers are boot
+modules appended to the start disks (the device's kernel has them built in). It shows
+nothing about the device's bootloader (the one-time start is **not yet shown on hardware**),
+storage, watchdogs or restart reason.
+
 `test/qemu/test.sh` (not in `make check`: about 45 minutes, emulated) boots the real
 initramfs and a real OpenRC system in QEMU (arm64, Alpine's virt kernel) from a GPT disk
 with a btrfs system partition, an ext4 userdata, an empty ext4 `devdata` (the board's
