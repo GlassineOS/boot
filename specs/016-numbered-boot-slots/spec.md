@@ -68,7 +68,8 @@ tried again by itself.
 
 **Given** a device description that names, as a slot or as the data partition, something that
 starts in the protected area, or the whole disk,
-**When** anything would be written there,
+**When** a kernel would be written to that slot, or the first start would format that data
+partition,
 **Then** it is refused before the first byte, with the reason.
 
 ### Scenario 6 – A kernel the bootloader can't take (P1)
@@ -125,9 +126,11 @@ characters it can't take, or that is larger than a slot,
 
 ### Protection
 
-- **FR-011**: The description can give a lowest position on the storage. No slot and no
-  data partition that starts before it, and nothing that is not a partition, is ever written.
-  For this device the position is sector 38912.
+- **FR-011**: The description can give a lowest position on the storage. No slot that starts
+  before it, or that is not a partition, is ever written, and the first start formats no such
+  data partition. For this device the position is sector 38912. It guards against a wrong
+  description where whole partitions are overwritten; ordinary use of the file systems on
+  the system and data partitions is not checked against it.
 - **FR-012**: Kernel updates write only the two slots the description names, and the two must
   differ.
 - **FR-013**: The other devices behave as before.
