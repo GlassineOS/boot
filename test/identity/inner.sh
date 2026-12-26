@@ -44,7 +44,7 @@ ok "table: the entry's first block is not the partition's start: not taken" "! g
 layout 1; mkdir -p $W/sys/devices/mmcblk1/mmcblk1p3; printf 'DEVNAME=mmcblk1p3\nPARTN=3\nPARTUUID=%s\n' $SIG-03 > $W/sys/devices/mmcblk1/mmcblk1p3/uevent
 ln -s devices/mmcblk1/mmcblk1p3 $W/sys/mmcblk1p3
 ok "two partitions carry it (a clone on a card): none taken" "! gp_dev PARTUUID=$SIG-03 && echo \"\$GP_WHY\" | grep -q '2 partitions carry'"
-ok "a plain path is kept as it is" "gp_dev /dev/disk/by-partlabel/system_b && [ \$GP_SPEC_DEV = /dev/disk/by-partlabel/system_b ]"
+ok "a plain path is kept as it is" "gp_dev /dev/disk/by-partlabel/system && [ \$GP_SPEC_DEV = /dev/disk/by-partlabel/system ]"
 # a GPT disk is never read as MBR through its protective entry
 disk; truncate -s 16M $W/dev/mmcblk0.gpt
 sgdisk -o -n 1:2048:+1M -u 1:$GU $W/dev/mmcblk0.gpt >/dev/null 2>&1
