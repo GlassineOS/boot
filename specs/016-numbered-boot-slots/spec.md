@@ -119,7 +119,9 @@ characters it can't take, or that is larger than a slot,
 - **FR-009**: The trial and its outcome follow 004: one try, a health check, then the default
   slot.
 - **FR-010**: On a device that has no way to tell a trial start from a normal start, a trial
-  whose start fails restarts at once instead of switching off.
+  whose start fails restarts at once instead of switching off. A start that fails before the
+  system partition can be read can't know that it is a trial: it switches off, and switching on
+  again starts the old kernel.
 
 ### Protection
 

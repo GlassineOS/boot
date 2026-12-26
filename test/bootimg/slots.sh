@@ -94,6 +94,7 @@ OLD=$(python3 /p/lib/glassine-bootimg-pack $W/board.conf $SYS/modules/7.1.0-old/
 dd if=$W/old.img of=$D/mmcblk0p1 conv=notrunc 2>/dev/null
 boot $OLD
 S0=$(sums)
+holds_old() { head -c "$(stat -c %s $W/old.img)" $D/mmcblk0p1 | cmp -s - $W/old.img; }
 ins() { $B install "$1" --dtb reader@aaaa --initramfs c1 >$W/out 2>$W/err; }
 # refused REL TEXT: the install refused with TEXT, neither slot nor state changed
 refused() { cp $K $W/k0; _s=$(sums); ! ins "$1" && grep -q "$2" $W/err && cmp -s $K $W/k0 && [ "$(sums)" = "$_s" ]; }
@@ -170,6 +171,16 @@ part 1 100; S1=$(sums)
 ok "accept with the default slot now before the bound: not written" "! GLASSINE_BI_UNAME=7.1.0-lzo $B accept 2>$W/err && grep -q 'before WRITE_MIN_SECTOR' $W/err && [ \"\$(sums)\" = \"$S1\" ] && [ -z \"\$(kv writing)\" ]"
 printf 'writing=%s\nwriting_op=accept\n' $LZ >> $K
 ok "an unfinished write whose slot is before the bound: promote writes nothing" "! $B promote 2>$W/err && [ \"\$(sums)\" = \"$S1\" ]"
+
+# --- a write that doesn't read back, on slots named by identity ----------------------
+part 1 38912; printf '#' > $W/bad
+BAD='printf X | dd of="$2" bs=1 seek=5000 conv=notrunc 2>/dev/null'
+cp $W/board.good $W/board.conf; rm -f $K $BI/*; printf 'current=7.1.0-old\n' > $K
+dd if=$W/old.img of=$D/mmcblk0p1 conv=notrunc 2>/dev/null; boot $OLD
+ok "the trial slot doesn't read back: the install fails, no candidate to start, the default slot untouched" "! GLASSINE_BI_TEST=1 GLASSINE_BI_AFTER_BODY='$BAD' $B install 7.1.0-new --dtb reader@aaaa --initramfs c1 >$W/out 2>$W/err && grep -q 'read-back failed' $W/err && [ -z \"\$(kv candidate_img)\" ] && holds_old"
+ins 7.1.0-new; NEW=$(kv candidate_img); boot $NEW; gs_update $K tries=0; echo 'x /lib/modules/7.1.0-new x' > $W/mounts
+ok "the default slot doesn't read back on promote: not taken as current, said" "GLASSINE_BI_TEST=1 GLASSINE_BI_AFTER_BODY='case \$1:\$2 in *.img:$D/mmcblk0p1) $BAD ;; esac' $B promote >$W/out 2>$W/err; grep -q 'read-back failed' $W/err $W/log && [ \"\$(kv current)\" = 7.1.0-old ]"
+ok "... and the default slot holds the old image again (put back from RAM)" "holds_old"
 
 echo "$fails failed"
 [ $fails = 0 ] || { cat $W/log | tail -30; exit 1; }
