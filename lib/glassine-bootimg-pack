@@ -15,12 +15,83 @@ bytes after a promote).
 With --expect-release KVER the kernel must be that release ("Linux version
 KVER " in the decompressed Image), else exit 3.
 
+The kernel may also be a 32-bit ARM zImage (told by its magic): the device tree is
+appended to it the same way, and its release is read from its compressed
+payload (gzip, xz, or lzo through the `lzop` tool), which must be complete.
+
+Where board.conf sets CMDLINE_MAX (characters) or CMDLINE_MAX_WORDS, a command
+line over a limit, glassine.img= counted, or one holding ; $ a quote or a
+backslash, is refused: the bootloader can't take it.
+
 usage: glassine-bootimg-pack BOARD.conf Image.gz board.dtb initramfs.cpio.gz OUT.img [--expect-release KVER]
 prints: ID=<id16> SIZE=<bytes> SHA=<sha256 of OUT>
+
+       glassine-bootimg-pack --release KERNEL
+prints the release of a zImage (a device tree may follow it), else exit 1.
 """
-import gzip, hashlib, shlex, struct, sys
+import gzip, hashlib, lzma, re, shlex, struct, subprocess, sys, zlib
+
+
+def is_zimage(data):
+    return data[0x24:0x28] == b'\x18\x28\x6f\x01'          # 0x016f2818, little endian
+
+
+def un_gzip(data):
+    d = zlib.decompressobj(31)
+    try:
+        out = d.decompress(data)
+    except zlib.error:
+        return None
+    return out if d.eof else None
+
+
+def un_xz(data):
+    d = lzma.LZMADecompressor(lzma.FORMAT_XZ)
+    try:
+        out = d.decompress(data)
+    except lzma.LZMAError:
+        return None
+    return out if d.eof else None
+
+
+def un_lzo(data):
+    try:
+        r = subprocess.run(['lzop', '-dc'], input=data, capture_output=True)
+    except OSError:
+        print('glassine-bootimg-pack: no lzop to read an lzo kernel with', file=sys.stderr)
+        return None
+    # 2: a warning (what follows the stream in a zImage); a cut stream is 1
+    return r.stdout if r.returncode in (0, 2) else None
+
+
+def payloads(data):
+    """Every complete compressed stream in a zImage, decompressed: the kernel is one
+    (the decompressor's code around it may hold the same magic bytes by chance)."""
+    for magic, un in ((b'\x1f\x8b\x08', un_gzip), (b'\xfd7zXZ\x00', un_xz), (b'\x89LZO\x00\r\n\x1a\n', un_lzo)):
+        i = data.find(magic)
+        while i >= 0:
+            out = un(data[i:])
+            if out is not None:
+                yield out
+            i = data.find(magic, i + 1)
+
+
+def zimage_release(data):
+    if is_zimage(data):
+        for out in payloads(data):
+            m = re.search(rb'Linux version ([A-Za-z0-9._+-]+) ', out)
+            if m:
+                return m.group(1).decode()
+    return None
+
 
 a = sys.argv[1:]
+if a[:1] == ['--release'] and len(a) == 2:
+    r = zimage_release(open(a[1], 'rb').read())
+    if r is None:
+        sys.exit(1)
+    print(r)
+    sys.exit(0)
 expect = None
 if '--expect-release' in a:
     i = a.index('--expect-release'); expect = a[i + 1]; del a[i:i + 2]
@@ -44,7 +115,12 @@ ps = num('PAGE_SIZE')
 
 kernel_gz = open(image_gz, 'rb').read()
 if expect is not None:
-    if b'Linux version ' + expect.encode() + b' ' not in gzip.decompress(kernel_gz):
+    banner = b'Linux version ' + expect.encode() + b' '
+    if is_zimage(kernel_gz):
+        found = any(banner in out for out in payloads(kernel_gz))
+    else:
+        found = banner in gzip.decompress(kernel_gz)
+    if not found:
         print(f'glassine-bootimg-pack: {image_gz} is not kernel release {expect}', file=sys.stderr)
         sys.exit(3)
 kernel = kernel_gz + open(dtb_path, 'rb').read()
@@ -71,6 +147,15 @@ base = conf['CMDLINE']
 ident = hashlib.sha256(kernel + b'\0' + rd + b'\0' + base.encode()).hexdigest()[:16]
 cmd = f'{base} glassine.img={ident}'.encode()
 if len(cmd) >= 512: fail('cmdline too long for header v0')
+# the bootloader's limits, with what was added above
+longest = num('CMDLINE_MAX') if conf.get('CMDLINE_MAX') else 0
+words = num('CMDLINE_MAX_WORDS') if conf.get('CMDLINE_MAX_WORDS') else 0
+if longest and len(cmd) > longest:
+    fail(f'cmdline {len(cmd)} characters > CMDLINE_MAX {longest}: {cmd.decode()}')
+if words and len(cmd.split()) > words:
+    fail(f'cmdline {len(cmd.split())} words > CMDLINE_MAX_WORDS {words}: {cmd.decode()}')
+if (longest or words) and any(c in cmd for c in b';$"\'\\'):
+    fail(f'cmdline holds ; $ a quote or a backslash, which this bootloader can\'t take: {cmd.decode()}')
 
 hdr = bytearray(ps)
 hdr[0:8] = b'ANDROID!'

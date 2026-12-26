@@ -13,7 +13,7 @@
 #                                requested writing writing_op
 #   state/bootimg/<id>.img       a packed image, kept while a key above names it
 #   state/bootimg/<id>.manifest  its record (format=1, FR-003)
-# The kernel comes from modules/<release>/Image.gz, the device tree and the
+# The kernel comes from modules/<release>/Image.gz (or zImage), the device tree and the
 # initramfs from boot/ (FR-004); board.conf's KERNEL, DTB, INITRAMFS are not used.
 #
 # Hand-off (board key HANDOFF, FR-007): bootpart-test writes the candidate to
@@ -880,6 +880,9 @@ gk_fail() {
     gk_prune
 }
 
+# gk_is_zimage FILE: FILE starts with a 32-bit ARM zImage
+gk_is_zimage() { [ "$(od -An -tx1 -j 36 -N 4 "$1" 2>/dev/null | tr -d ' \n')" = 18286f01 ]; }
+
 # gk_seed_parts PAGE KSIZE: the boot/ files the image in RAM (GK_RAM, header v0)
 # was packed from, by their bytes (the packer appends the device tree to the
 # kernel and puts the initramfs first in the ramdisk): _sdtb, a DEVICE@ID whose
@@ -920,7 +923,14 @@ gk_seed_ok() {
     [ -n "$_id" ] || { log "seed: the default slot's image has no glassine.img= in its command line: no rollback until the next accept"; return 1; }
     [ -n "$_cur" ] || { log "seed: the default slot's image is $_id, but the state names no current release (current= in state/kernel is empty): not recorded, no rollback until the next accept"; return 1; }
     _ps=$(gk_u32 "$GK_RAM" 36) _ks=$(gk_u32 "$GK_RAM" 8)
-    if ! dd if="$GK_RAM" bs="$_ps" skip=1 2>/dev/null | head -c "$_ks" | gunzip -c 2>/dev/null | grep -aqF "Linux version $_cur "; then
+    _ka=$TMP/glassine-bootimg.seedkern.$$
+    dd if="$GK_RAM" bs="$_ps" skip=1 2>/dev/null | head -c "$_ks" > "$_ka"
+    if gk_is_zimage "$_ka"; then [ "$(python3 "$PACK" --release "$_ka" 2>/dev/null)" = "$_cur" ]
+    else gunzip -c < "$_ka" 2>/dev/null | grep -aqF "Linux version $_cur "
+    fi
+    _kr=$?
+    rm -f "$_ka"
+    if [ $_kr != 0 ]; then
         log "seed: the default slot's kernel is not release $_cur: not recorded, no rollback until the next accept"
         return 1
     fi
@@ -1009,15 +1019,20 @@ gk_install() {
     _md=$SYS/modules/$_rel
     [ -d "$_md" ] || die "install $_rel: no $_md (receive the kernel's modules first)"
     [ -r "$_md/kernel.manifest" ] || die "install $_rel: $_md has no kernel.manifest"
-    # the record's image (absent: Image.gz); this hand-off kind packs Image.gz only (FR-018)
+    # the record's image (absent: Image.gz); a packed boot image takes Image.gz, and on
+    # bootpart-test also a 32-bit ARM zImage (specs/016 FR-006; FR-018 of 004)
     _kim=$(gs_kv "$_md/kernel.manifest" image)
     if [ "$HANDOFF" = uefi ]; then
         [ "$_kim" = vmlinuz ] || die "install $_rel: its image is ${_kim:-Image.gz}; this hand-off kind (uefi) starts an EFI stub (vmlinuz) only"
         [ -r "$_md/vmlinuz" ] || die "install $_rel: $_md has no vmlinuz"
         [ -z "$_dtb" ] || die "install $_rel: --dtb: a kernel set has no device tree"
     else
-        [ -z "$_kim" ] || [ "$_kim" = Image.gz ] || die "install $_rel: its image is $_kim; this hand-off kind ($HANDOFF) starts Image.gz only"
-        [ -r "$_md/Image.gz" ] || die "install $_rel: $_md has no Image.gz"
+        case $HANDOFF:${_kim:-Image.gz} in
+        *:Image.gz|bootpart-test:zImage) ;;
+        bootpart-test:*) die "install $_rel: its image is $_kim; this hand-off kind ($HANDOFF) starts Image.gz or zImage only" ;;
+        *) die "install $_rel: its image is $_kim; this hand-off kind ($HANDOFF) starts Image.gz only" ;;
+        esac
+        [ -r "$_md/${_kim:-Image.gz}" ] || die "install $_rel: $_md has no ${_kim:-Image.gz}"
     fi
     gk_record_ok "$_md/kernel.manifest"
     _clash=$(gk_seed_clash "$_md/kernel.manifest")
@@ -1110,7 +1125,7 @@ gk_install() {
     else
         _img=$(mktemp "$TMP/glassine-bootimg.XXXXXX") || die "mktemp in $TMP failed"
     fi
-    _out=$(python3 "$PACK" "$BOARD" "$_md/Image.gz" "$SYS/boot/dtb/$_dtb.dtb" "$_irf" "$_img" --expect-release "$_rel" 2>&1) ||
+    _out=$(python3 "$PACK" "$BOARD" "$_md/${_kim:-Image.gz}" "$SYS/boot/dtb/$_dtb.dtb" "$_irf" "$_img" --expect-release "$_rel" 2>&1) ||
         { rm -f "$_img"; die "install $_rel: pack failed: $_out"; }
     _id=$(echo "$_out" | sed -n 's/.*ID=\([0-9a-f]*\).*/\1/p') _size=$(echo "$_out" | sed -n 's/.*SIZE=\([0-9]*\).*/\1/p')
     _sha=$(echo "$_out" | sed -n 's/.*SHA=\([0-9a-f]*\).*/\1/p')
@@ -1206,6 +1221,13 @@ gk_slot_release() {
     case "$_sks" in ''|0|*[!0-9]*) rm -f "$_sf"; return 1 ;; esac
     dd if="$1" bs="$_sps" skip=1 count=$(((_sks + _sps - 1) / _sps)) iflag=direct 2>/dev/null | head -c "$_sks" > "$_sf"
     [ "$(stat -c %s "$_sf")" = "$_sks" ] || { rm -f "$_sf"; return 1; }
+    if gk_is_zimage "$_sf"; then
+        _srel=$(python3 "$PACK" --release "$_sf" 2>/dev/null)
+        rm -f "$_sf"
+        [ -n "$_srel" ] || return 1
+        echo "$_srel"
+        return 0
+    fi
     if [ "$(od -An -tx1 -N2 "$_sf" | tr -d ' \n')" = 1f8b ]; then gunzip -c < "$_sf" 2>/dev/null; else cat "$_sf"; fi |
         grep -ao 'Linux version [A-Za-z0-9._+-]* ' | head -n 1 > "$_sf.v"
     _srel=$(sed -n 's/^Linux version \([^ ]*\) $/\1/p' "$_sf.v")
