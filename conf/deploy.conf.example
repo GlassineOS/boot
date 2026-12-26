@@ -13,6 +13,7 @@
 # second disk can carry partitions of the same names (docs/deployments.md, "Which
 # partitions"). Both given: they must be the same partition, else every command
 # refuses.
+# A disk without partition names (MBR) takes PARTUUID=<id> in both instead.
 SYSTEM_DEV=/dev/disk/by-partlabel/system_b
 # Where its top level is (or gets) mounted. glassine-deploy mounts it here
 # itself when it is not mounted (read-only, rescue=nologreplay, for reading).

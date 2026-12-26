@@ -47,6 +47,7 @@ SYSTEM_MNT=/run/glassine/system USERDATA_DEV='' RUN_DIR=/run/glassine
 USERDATA_RESERVE_KIB=0
 # shellcheck source=/dev/null
 [ -r "$CONF" ] && . "$CONF"
+BOARD=${GLASSINE_FIRST_START_BOARD:-/etc/glassine-bootimg/board.conf}
 # shellcheck source=../lib/glassine-state.sh
 . "$LIB" || { echo "glassine-first-start: cannot read $LIB" >&2; exit 1; }
 # shellcheck source=../lib/glassine-bootpart.sh
@@ -113,6 +114,11 @@ command -v btrfs >/dev/null || die "btrfs (btrfs-progs) is missing"
 command -v mke2fs >/dev/null && command -v dumpe2fs >/dev/null || die "mke2fs or dumpe2fs (e2fsprogs) is missing"
 [ -z "$UD_WHY" ] || die "$UD_WHY"
 [ -n "$USERDATA_DEV" ] && [ -b "$(readlink -f "$USERDATA_DEV")" ] || die "no userdata device ($USERDATA_DEV)"
+# the board's protected start of the disk (board.conf WRITE_MIN_SECTOR): userdata
+# is formatted below, so it must start after it
+# shellcheck source=/dev/null
+WMIN=$( [ -r "$BOARD" ] && . "$BOARD" >/dev/null 2>&1; echo "${WRITE_MIN_SECTOR:-}")
+gp_write_ok "$USERDATA_DEV" "$WMIN" || die "$GP_WHY"
 mountpoint -q "$SYSTEM_MNT" || die "the system partition is not mounted at $SYSTEM_MNT"
 base=''
 for b in "$SYSTEM_MNT/bases"/*; do

@@ -75,13 +75,22 @@ on_test_slot() {
     [ -n "$DEFAULT_ROLE_MATCH" ] && ! grep -qE -- "$DEFAULT_ROLE_MATCH" "$CMDLINE"
 }
 testing() { [ -e "$ST/pending" ] && on_test_slot && [ -n "$(run_id)" ] && [ "$(run_id)" = "$(kv "$ST/pending" ID)" ]; }
-need_slots() { [ -n "$TESTDEV" ] && [ -n "$DEFDEV" ] || die "no TEST_DEV/DEFAULT_DEV in $BOARD"; }
+need_slots() {
+    [ -n "$TESTDEV" ] && [ -n "$DEFDEV" ] || die "no TEST_DEV/DEFAULT_DEV in $BOARD"
+    case "$TESTDEV $DEFDEV" in *PARTUUID=*) die "TEST_DEV/DEFAULT_DEV by identity (PARTUUID=) needs ROOT_LAYOUT=deployments" ;; esac
+}
+# slot_ok DEV: DEV may be written (board.conf WRITE_MIN_SECTOR, gp_write_ok); 1 = not, said
+slot_ok() {
+    [ -n "${WRITE_MIN_SECTOR:-}" ] || return 0
+    gp_write_ok "$1" "$WRITE_MIN_SECTOR" || { log "$GP_WHY"; return 1; }
+}
 # sha256 of the first N bytes of a block device / file
 head_sha() { head -c "$2" "$1" | sha256sum | cut -d' ' -f1; }
 
 # write IMG to DEV, read back; one retry
 write_dev() {
     local img=$1 dev=$2 sha n
+    slot_ok "$dev" || return 1
     sha=$(sha256sum < "$img" | cut -d' ' -f1); n=$(stat -c %s "$img")
     touch "$TMP/glassine-bootimg.writing"       # the service's stop waits for it
     for try in 1 2; do
@@ -289,6 +298,12 @@ if [ "${ROOT_LAYOUT:-plain}" = deployments ]; then
     . "$GBLIB/glassine-kernel.sh" || die "cannot read $GBLIB/glassine-kernel.sh"
     gk_main "$@"
     exit $?
+fi
+
+if [ -n "${WRITE_MIN_SECTOR:-}" ]; then
+    # gp_write_ok: a key that protects the disk is never ignored
+    # shellcheck source=../lib/glassine-bootpart.sh
+    . "${GLASSINE_BI_LIB:-/usr/lib/glassine-boot}/glassine-bootpart.sh" || die "cannot read glassine-bootpart.sh (WRITE_MIN_SECTOR in $BOARD)"
 fi
 
 case "${1:-}" in

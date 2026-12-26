@@ -215,12 +215,9 @@ step handover
 
 # the device data step (013 FR-025), as at a cold start
 if command -v gd_boot >/dev/null && [ -n "$DEVICE_PART" ] && gd_has_entries "$NEWROOT/usr/share/glassine/device-data.list"; then
-    _dp=''
-    for _u in /sys/class/block/*/uevent; do
-        grep -qx "PARTNAME=$DEVICE_PART" "$_u" 2>/dev/null && { _dp=$(sed -n 's/^DEVNAME=//p' "$_u"); break; }
-    done
+    _dp=$(gd_part_dev "$DEVICE_PART") || _dp=''
     if [ -n "$_dp" ]; then
-        gd_boot $NEWROOT "/dev/$_dp" "$GLASSINE_SOFT_CMDLINE" /sys/module/firmware_class/parameters/path 2>/tmp/gd.log
+        gd_boot $NEWROOT "$_dp" "$GLASSINE_SOFT_CMDLINE" /sys/module/firmware_class/parameters/path 2>/tmp/gd.log
         while read -r _l; do log "device data: ${_l#glassine-device: }"; done < /tmp/gd.log
     else log "device data: no partition $DEVICE_PART"
     fi

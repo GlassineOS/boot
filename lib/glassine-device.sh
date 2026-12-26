@@ -71,8 +71,17 @@ gd_list() {
 }
 
 # gd_part_dev NAME: /dev/<node> of the GPT partition NAME, from sysfs (no udev
-# links this early); GD_SYS_BLOCK stands in for /sys/class/block in tests
+# links this early); GD_SYS_BLOCK stands in for /sys/class/block in tests. NAME
+# PARTUUID=<id>: the one partition with that identity (gp_dev,
+# lib/glassine-bootpart.sh, which the caller sources)
 gd_part_dev() {
+    case $1 in PARTUUID=*)
+        command -v gp_dev >/dev/null || { gd_log "$1: no glassine-bootpart.sh to find it by identity"; return 1; }
+        ( GLASSINE_BI_SYSBLOCK=${GD_SYS_BLOCK:-${GLASSINE_BI_SYSBLOCK:-/sys/class/block}}; export GLASSINE_BI_DEVDIR=/dev
+          gp_dev "$1" || { gd_log "$GP_WHY"; exit 1; }
+          echo "$GP_SPEC_DEV" )
+        return ;;
+    esac
     for _gd_u in "${GD_SYS_BLOCK:-/sys/class/block}"/*/uevent; do
         grep -qx "PARTNAME=$1" "$_gd_u" 2>/dev/null || continue
         echo "/dev/$(sed -n 's/^DEVNAME=//p' "$_gd_u")"

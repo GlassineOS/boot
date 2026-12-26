@@ -13,7 +13,7 @@
 #                                requested writing writing_op
 #   state/bootimg/<id>.img       a packed image, kept while a key above names it
 #   state/bootimg/<id>.manifest  its record (format=1, FR-003)
-# The kernel comes from modules/<release>/Image.gz, the device tree and the
+# The kernel comes from modules/<release>/Image.gz (or zImage), the device tree and the
 # initramfs from boot/ (FR-004); board.conf's KERNEL, DTB, INITRAMFS are not used.
 #
 # Hand-off (board key HANDOFF, FR-007): bootpart-test writes the candidate to
@@ -75,7 +75,24 @@ BLOCKLIST_ABL_PART=${BLOCKLIST_ABL_PART:-} BLOCKLIST_ABL_SHA256=${BLOCKLIST_ABL_
 USERDATA_PART=${USERDATA_PART:-} USERDATA_PREFIX=${USERDATA_PREFIX:-media/glassine}
 SWITCH_MIN_CAPACITY=${SWITCH_MIN_CAPACITY:-30}
 GK_BLDEV=${GLASSINE_BI_RECORD_DEV:-/dev/disk/by-partlabel/$BLOCKLIST_RECORD_PART}
-GK_UDDEV=${GLASSINE_BI_USERDATA_DEV:-${USERDATA_DEV:-/dev/disk/by-partlabel/$USERDATA_PART}}
+# a slot or userdata named by identity (PARTUUID=<id>, or its by-partuuid path):
+# found in sysfs (gp_dev). One that can't be found leaves no device, the reason
+# kept (GK_DEVWHY) and every command that would use a slot refused (gk_handoff)
+GK_DEVWHY=''
+if command -v gp_dev >/dev/null 2>&1; then
+    for _gk_v in TESTDEV DEFDEV; do
+        eval "_gk_s=\${$_gk_v:-}"
+        if [ -z "$_gk_s" ]; then continue; fi
+        if gp_dev "$_gk_s"; then eval "$_gk_v=\$GP_SPEC_DEV"
+        else GK_DEVWHY="$_gk_v ($_gk_s): $GP_WHY"; log "$GK_DEVWHY"; eval "$_gk_v=''"; fi
+    done
+fi
+case $USERDATA_PART in PARTUUID=*) _gk_s=$USERDATA_PART ;; *) _gk_s=/dev/disk/by-partlabel/$USERDATA_PART ;; esac
+_gk_s=${USERDATA_DEV:-$_gk_s}
+if command -v gp_dev >/dev/null 2>&1; then
+    if gp_dev "$_gk_s"; then _gk_s=$GP_SPEC_DEV; else log "userdata: $GP_WHY"; _gk_s=''; fi
+fi
+GK_UDDEV=${GLASSINE_BI_USERDATA_DEV:-$_gk_s}
 # userdata named by this boot's glassine.userdata=PARTUUID= (010 FR-051): the
 # partition it names (gp_conf_dev, lib/glassine-bootpart.sh; a USERDATA_DEV of
 # deploy.conf must be the same one). Not found: no device, so every check of the
@@ -146,7 +163,7 @@ gk_partname() {
 # gk_handoff: the board's hand-off can take a candidate (FR-007, FR-008)
 gk_handoff() {
     case "$HANDOFF" in
-    bootpart-test) ;;
+    bootpart-test) [ -z "$GK_DEVWHY" ] || die "$GK_DEVWHY" ;;
     '') die "kernel updates are paused on this board (no HANDOFF in $BOARD)" ;;
     blocklist) gk_bl_handoff; return 0 ;;
     uefi) return 0 ;;
@@ -155,10 +172,15 @@ gk_handoff() {
     [ -n "$TESTDEV" ] && [ -n "$DEFDEV" ] || die "no TEST_DEV/DEFAULT_DEV in $BOARD"
     [ "$(gk_partname "$TESTDEV")" != recovery ] ||
         die "TEST_DEV is the recovery partition: bootpart-test needs a spare slot (the recovery stays the recovery)"
+    [ "$(readlink -f "$TESTDEV")" != "$(readlink -f "$DEFDEV")" ] || die "TEST_DEV and DEFAULT_DEV are the same partition"
+    gk_slot_ok "$TESTDEV" && gk_slot_ok "$DEFDEV" || die "the slots in $BOARD can't be written: nothing changed"
 }
 
 # gk_bl_handoff: the board's keys for the block-list hand-off are coherent
 gk_bl_handoff() {
+    case "$USERDATA_PART$BLOCKLIST_RECORD_PART$BLOCKLIST_ABL_PART" in
+    *PARTUUID=*) die "HANDOFF=blocklist names partitions by their GPT names (USERDATA_PART, BLOCKLIST_*_PART in $BOARD): an identity (PARTUUID=) is not supported" ;;
+    esac
     [ -n "$DEFDEV" ] || die "no DEFAULT_DEV in $BOARD"
     [ -n "$(readlink -f "$GK_BLDEV")" ] && [ "$(readlink -f "$GK_BLDEV")" = "$(readlink -f "$DEFDEV")" ] ||
         die "BLOCKLIST_RECORD_PART in $BOARD is not the default slot"
@@ -166,6 +188,13 @@ gk_bl_handoff() {
 }
 
 # --- reading and writing slots -----------------------------------------------
+# gk_slot_ok DEV: DEV may be written (board.conf WRITE_MIN_SECTOR, gp_write_ok);
+# 1 = not, said
+gk_slot_ok() {
+    [ -n "${WRITE_MIN_SECTOR:-}" ] || return 0
+    gp_write_ok "$1" "$WRITE_MIN_SECTOR" || { log "${GP_WHY:-$1 cannot be checked: not written}"; return 1; }
+}
+
 # gk_read DEV N: the first N bytes of DEV, read with O_DIRECT (the device's
 # bytes, never the page cache)
 gk_read() { dd if="$1" bs=4096 count=$((($2 + 4095) / 4096)) iflag=direct 2>/dev/null | head -c "$2"; }
@@ -205,6 +234,8 @@ gk_wait_dev() {
 # whole image, the header included). One retry. 0 = DEV holds IMG.
 gk_put() {
     _n=$(stat -c %s "$1") _sha=$(gk_sha "$1")
+    gk_wait_dev "$2"
+    gk_slot_ok "$2" || return 1
     touch "$TMP/glassine-bootimg.writing"       # the service's stop waits for it
     for _try in 1 2; do
         gk_wait_dev "$2"
@@ -281,6 +312,7 @@ gk_bl_id() {
 # record. The image's bytes are kept in RAM and compared after the write; on a
 # mismatch they go back and the write counts as failed. 0 = the record is FILE.
 gk_bl_put() {
+    gk_slot_ok "$1" || return 1
     _bb=$(gk_bl_block "$1") || { log "record: cannot place the record in $1"; return 1; }
     [ "$(stat -c %s "$2" 2>/dev/null)" = 4096 ] || { log "record: $2 is not 4096 bytes"; return 1; }
     gk_ram "$1" || { log "record: $1 holds no boot image to keep: the record is not written"; return 1; }
@@ -848,6 +880,9 @@ gk_fail() {
     gk_prune
 }
 
+# gk_is_zimage FILE: FILE starts with a 32-bit ARM zImage
+gk_is_zimage() { [ "$(od -An -tx1 -j 36 -N 4 "$1" 2>/dev/null | tr -d ' \n')" = 18286f01 ]; }
+
 # gk_seed_parts PAGE KSIZE: the boot/ files the image in RAM (GK_RAM, header v0)
 # was packed from, by their bytes (the packer appends the device tree to the
 # kernel and puts the initramfs first in the ramdisk): _sdtb, a DEVICE@ID whose
@@ -888,7 +923,14 @@ gk_seed_ok() {
     [ -n "$_id" ] || { log "seed: the default slot's image has no glassine.img= in its command line: no rollback until the next accept"; return 1; }
     [ -n "$_cur" ] || { log "seed: the default slot's image is $_id, but the state names no current release (current= in state/kernel is empty): not recorded, no rollback until the next accept"; return 1; }
     _ps=$(gk_u32 "$GK_RAM" 36) _ks=$(gk_u32 "$GK_RAM" 8)
-    if ! dd if="$GK_RAM" bs="$_ps" skip=1 2>/dev/null | head -c "$_ks" | gunzip -c 2>/dev/null | grep -aqF "Linux version $_cur "; then
+    _ka=$TMP/glassine-bootimg.seedkern.$$
+    dd if="$GK_RAM" bs="$_ps" skip=1 2>/dev/null | head -c "$_ks" > "$_ka"
+    if gk_is_zimage "$_ka"; then [ "$(python3 "$PACK" --release "$_ka" 2>/dev/null)" = "$_cur" ]
+    else gunzip -c < "$_ka" 2>/dev/null | grep -aqF "Linux version $_cur "
+    fi
+    _kr=$?
+    rm -f "$_ka"
+    if [ $_kr != 0 ]; then
         log "seed: the default slot's kernel is not release $_cur: not recorded, no rollback until the next accept"
         return 1
     fi
@@ -977,15 +1019,20 @@ gk_install() {
     _md=$SYS/modules/$_rel
     [ -d "$_md" ] || die "install $_rel: no $_md (receive the kernel's modules first)"
     [ -r "$_md/kernel.manifest" ] || die "install $_rel: $_md has no kernel.manifest"
-    # the record's image (absent: Image.gz); this hand-off kind packs Image.gz only (FR-018)
+    # the record's image (absent: Image.gz); a packed boot image takes Image.gz, and on
+    # bootpart-test also a 32-bit ARM zImage (specs/016 FR-006; FR-018 of 004)
     _kim=$(gs_kv "$_md/kernel.manifest" image)
     if [ "$HANDOFF" = uefi ]; then
         [ "$_kim" = vmlinuz ] || die "install $_rel: its image is ${_kim:-Image.gz}; this hand-off kind (uefi) starts an EFI stub (vmlinuz) only"
         [ -r "$_md/vmlinuz" ] || die "install $_rel: $_md has no vmlinuz"
         [ -z "$_dtb" ] || die "install $_rel: --dtb: a kernel set has no device tree"
     else
-        [ -z "$_kim" ] || [ "$_kim" = Image.gz ] || die "install $_rel: its image is $_kim; this hand-off kind ($HANDOFF) starts Image.gz only"
-        [ -r "$_md/Image.gz" ] || die "install $_rel: $_md has no Image.gz"
+        case $HANDOFF:${_kim:-Image.gz} in
+        *:Image.gz|bootpart-test:zImage) ;;
+        bootpart-test:*) die "install $_rel: its image is $_kim; this hand-off kind ($HANDOFF) starts Image.gz or zImage only" ;;
+        *) die "install $_rel: its image is $_kim; this hand-off kind ($HANDOFF) starts Image.gz only" ;;
+        esac
+        [ -r "$_md/${_kim:-Image.gz}" ] || die "install $_rel: $_md has no ${_kim:-Image.gz}"
     fi
     gk_record_ok "$_md/kernel.manifest"
     _clash=$(gk_seed_clash "$_md/kernel.manifest")
@@ -1078,7 +1125,7 @@ gk_install() {
     else
         _img=$(mktemp "$TMP/glassine-bootimg.XXXXXX") || die "mktemp in $TMP failed"
     fi
-    _out=$(python3 "$PACK" "$BOARD" "$_md/Image.gz" "$SYS/boot/dtb/$_dtb.dtb" "$_irf" "$_img" --expect-release "$_rel" 2>&1) ||
+    _out=$(python3 "$PACK" "$BOARD" "$_md/${_kim:-Image.gz}" "$SYS/boot/dtb/$_dtb.dtb" "$_irf" "$_img" --expect-release "$_rel" 2>&1) ||
         { rm -f "$_img"; die "install $_rel: pack failed: $_out"; }
     _id=$(echo "$_out" | sed -n 's/.*ID=\([0-9a-f]*\).*/\1/p') _size=$(echo "$_out" | sed -n 's/.*SIZE=\([0-9]*\).*/\1/p')
     _sha=$(echo "$_out" | sed -n 's/.*SHA=\([0-9a-f]*\).*/\1/p')
@@ -1174,6 +1221,13 @@ gk_slot_release() {
     case "$_sks" in ''|0|*[!0-9]*) rm -f "$_sf"; return 1 ;; esac
     dd if="$1" bs="$_sps" skip=1 count=$(((_sks + _sps - 1) / _sps)) iflag=direct 2>/dev/null | head -c "$_sks" > "$_sf"
     [ "$(stat -c %s "$_sf")" = "$_sks" ] || { rm -f "$_sf"; return 1; }
+    if gk_is_zimage "$_sf"; then
+        _srel=$(python3 "$PACK" --release "$_sf" 2>/dev/null)
+        rm -f "$_sf"
+        [ -n "$_srel" ] || return 1
+        echo "$_srel"
+        return 0
+    fi
     if [ "$(od -An -tx1 -N2 "$_sf" | tr -d ' \n')" = 1f8b ]; then gunzip -c < "$_sf" 2>/dev/null; else cat "$_sf"; fi |
         grep -ao 'Linux version [A-Za-z0-9._+-]* ' | head -n 1 > "$_sf.v"
     _srel=$(sed -n 's/^Linux version \([^ ]*\) $/\1/p' "$_sf.v")

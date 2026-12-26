@@ -9,7 +9,10 @@
 
 # --- Partitions ------------------------------------------------------------
 # The root file system: the partition name (GPT name, as the kernel reports
-# it in /sys/class/block/*/uevent PARTNAME=) and its type. The default boot
+# it in /sys/class/block/*/uevent PARTNAME=) and its type. On a disk without
+# names (MBR): PARTUUID=<disk signature>-<partition number>, e.g.
+# PARTUUID=0a1b2c3d-03, here and in USERDATA_PART, DEVICE_PART, DEFAULT_DEV and
+# TEST_DEV (docs/boot.md, "Partitions by identity"). The default boot
 # checks it with fsck.$ROOT_FSTYPE -p and mounts it read-write.
 ROOT_PART=system_b
 ROOT_FSTYPE=ext4
@@ -30,6 +33,15 @@ TEST_DEV=/dev/disk/by-partlabel/recovery
 # The reboot reason that makes the bootloader boot the test slot once
 # (glassine-reboot passes it to the kernel's reboot-mode driver).
 TEST_REBOOT_REASON=recovery
+# The lowest first sector (512 bytes) a slot or userdata may start at: what lies
+# before it is never written (a bootloader and unit data outside the partitions).
+# Empty: no bound.
+WRITE_MIN_SECTOR=
+# The bootloader's limits of the image's command line, characters (inclusive)
+# and words, glassine.img= counted; empty: none. With either set, ; $ quotes and
+# backslashes are refused.
+CMDLINE_MAX=
+CMDLINE_MAX_WORDS=
 # Size of each slot in bytes; an image must fit.
 PART_SIZE=67108864
 # The largest ramdisk (initramfs + board.conf) the bootloader loads, in bytes;

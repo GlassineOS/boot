@@ -105,7 +105,7 @@ boot_modules() {
 }
 boot_modules
 
-BOOT_FORM='' BOOT_PART=glassine-boot ROOT_PART='' ROOT_FSTYPE=ext4 ROOT_LAYOUT=plain USERDATA_PART='' USERDATA_PREFIX=media/glassine DEVICE_PART='' DEFAULT_ROLE_MATCH='' DEVMODE_ADDR='' DEVMODE_NETMASK=255.255.255.0
+BOOT_FORM='' BOOT_PART=glassine-boot ROOT_PART='' ROOT_FSTYPE=ext4 ROOT_LAYOUT=plain USERDATA_PART='' USERDATA_PREFIX=media/glassine DEVICE_PART='' HANDOFF='' DEFAULT_ROLE_MATCH='' DEVMODE_ADDR='' DEVMODE_NETMASK=255.255.255.0
 DEVMODE_DHCP_START='' DEVMODE_DHCP_END='' USB_VENDOR=0x1d6b USB_PRODUCT=0x0104 USB_MANUFACTURER=GlassineOS
 if [ -r "$BOARD" ]; then
     # shellcheck source=/dev/null
@@ -227,10 +227,23 @@ glassine_endpoint back   'echo rebooting to the default boot; (sleep 1; reboot -
 glassine_endpoint default 'touch /tmp/boot-default; echo "switching to the DEFAULT boot (root fs read-write, full runlevels) in 1s"'
 run_stage endpoints
 
-# A partition's block device name, by its GPT name. Storage may still be
-# probing when /init starts: wait up to 15 s for it.
+# A whole partition identity, in lower case: a GPT unique partition GUID, or an
+# MBR partition's as the kernel gives it, <disk signature>-<partition number>
+# (gp_id_ok, lib/glassine-bootpart.sh)
+id_ok() {
+    echo "$1" | grep -qxE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{8}-(0[1-9a-f]|[1-9a-f][0-9a-f])'
+}
+# A partition's block device name, by what the board calls it: its GPT name, or
+# PARTUUID=<id> (a partition table with no names). Storage may still be probing
+# when /init starts: wait up to 15 s for it.
 find_part() {
     [ -n "$1" ] || return 1
+    case $1 in PARTUUID=*)
+        _bu=$(echo "${1#PARTUUID=}" | tr A-F a-f)
+        id_ok "$_bu" || { log "$1 is not a whole partition identity: no partition taken"; return 1; }
+        find_partuuid "$_bu"
+        return ;;
+    esac
     for _ in $(seq 1 60); do
         for u in "$SYSBLOCK"/*/uevent; do
             grep -qx "PARTNAME=$1" "$u" && { sed -n 's/^DEVNAME=//p' "$u"; return 0; }
@@ -243,10 +256,21 @@ find_part() {
 # Two partitions that carry it (a cloned disk): none is taken.
 # le DEV OFFSET N: the N-byte little-endian number at OFFSET of DEV, decimal
 le() { od -An -v -tu1 -j "$2" -N "$3" "$1" 2>/dev/null | awk 'BEGIN { m = 1 } { for (i = 1; i <= NF; i++) { v += $i * m; m *= 256 } } END { if (m > 1) printf "%.0f\n", v }'; }
-# part_uuid DIR: the GPT unique identity of the partition whose sysfs directory is
-# DIR, in lower case. The kernel's uevent PARTUUID= where it gives one (newer
-# kernels; 6.12 has none); else the disk's primary GPT entry PARTN, taken only when
-# the header is a GPT's and the entry's first block is the partition's start.
+# mbr_uuid DEV PARTN DIR LBSIZE: the same for an MBR disk: the disk signature and
+# the number of primary partition PARTN, taken only when its entry's first block is
+# the partition's start
+mbr_uuid() {
+    [ "$(le "$1" 510 2)" = 43605 ] && [ "$2" -ge 1 ] && [ "$2" -le 4 ] || return 1
+    _me=$((446 + ($2 - 1) * 16))
+    case $(le "$1" $((_me + 4)) 1) in ''|0|238) return 1 ;; esac     # empty, or a GPT's protective entry
+    [ "$(le "$1" $((_me + 8)) 4)" = "$(( $(cat "$3/start" 2>/dev/null || echo -1) * 512 / $4 ))" ] || return 1
+    printf '%08x-%02x\n' "$(le "$1" 440 4)" "$2"
+}
+# part_uuid DIR: the identity of the partition whose sysfs directory is DIR, in
+# lower case. The kernel's uevent PARTUUID= where it gives one (newer kernels;
+# 6.12 has none); else the disk's primary GPT entry PARTN, taken only when the
+# header is a GPT's and the entry's first block is the partition's start, or on a
+# disk with no GPT header the MBR's (mbr_uuid).
 part_uuid() {
     _qu=$(sed -n 's/^PARTUUID=//p' "$1/uevent" 2>/dev/null | head -n 1)
     [ -z "$_qu" ] || { echo "$_qu" | tr A-F a-f; return 0; }
@@ -257,7 +281,7 @@ part_uuid() {
     [ -n "$_dn" ] && [ -r "$DEVDIR/$_dn" ] || return 1
     _dv=$DEVDIR/$_dn
     _lb=$(cat "$_pd/queue/logical_block_size" 2>/dev/null); _lb=${_lb:-512}
-    [ "$(dd if="$_dv" bs=1 skip="$_lb" count=8 2>/dev/null)" = "EFI PART" ] || return 1
+    [ "$(dd if="$_dv" bs=1 skip="$_lb" count=8 2>/dev/null)" = "EFI PART" ] || { mbr_uuid "$_dv" "$_pn" "$1" "$_lb"; return; }
     _el=$(le "$_dv" $((_lb + 72)) 8) _en=$(le "$_dv" $((_lb + 80)) 4) _es=$(le "$_dv" $((_lb + 84)) 4)
     [ -n "$_el" ] && [ -n "$_en" ] && [ -n "$_es" ] && [ "$_pn" -ge 1 ] && [ "$_pn" -le "$_en" ] && [ "$_es" -ge 128 ] || return 1
     _eo=$((_el * _lb + (_pn - 1) * _es))
@@ -304,7 +328,7 @@ part_for() {
         0)
             _pu=$(echo "${_pv#PARTUUID=}" | tr A-F a-f)
             case $_pv in PARTUUID=*) ;; *) log "$1=$_pv is not PARTUUID=<uuid>: no partition taken"; return 1 ;; esac
-            echo "$_pu" | grep -qxE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' ||
+            id_ok "$_pu" ||
                 { log "$1=$_pv is not PARTUUID=<uuid>: no partition taken"; return 1; }
             find_partuuid "$_pu" || return 1
             return 0
@@ -492,7 +516,13 @@ fi
 # No developer mode: never a listener on USB (no telnetd/httpd/udhcpd, no gadget).
 if [ $DEVMODE != 1 ]; then
     boot_default
-    if [ $DEFAULT = 1 ]; then
+    # A bootloader that marks neither slot (no DEFAULT_ROLE_MATCH) starts a kernel
+    # trial as a default boot: it must not stay off. It started the trial slot once,
+    # so a restart is the old default.
+    if [ $DEFAULT = 1 ] && [ "$KBOOT" = trial ] && [ "$HANDOFF" = bootpart-test ] && [ -z "$DEFAULT_ROLE_MATCH" ]; then
+        logerr "the kernel trial FAILED before switch_root: back to the default slot"
+        sync; reboot -f
+    elif [ $DEFAULT = 1 ]; then
         logerr "default boot FAILED (no developer mode: no USB shell): power off in 60 s"
         sleep 60; sync; poweroff -f
     else
