@@ -420,7 +420,7 @@ follows that line.
 | Key | Value |
 |---|---|
 | `format` | `1` |
-| `boot` | `baseline`: the parent boots what it boots today · `recovery`: the parent's recovery path · `set:<id>`: the kernel set of that id (16 lower-case hex digits) · `other:<name>`: the parent's other system, this start only ("The other system"); written only when the parent announced it |
+| `boot` | `baseline`: the parent boots what it boots today · `recovery`: the GlassineOS recovery · `set:<id>`: the kernel set of that id (16 lower-case hex digits) · `other:<name>`: the parent's other system, this start only ("The other system"); written only when the parent announced it |
 | `set_rec` | with `set:`, the `_rec` value the record names for the set (64 hex digits), or empty; the parent may use it to check its source. On the Note Air it is the sha256 of the image, and the parent requires it (a missing or different value is the baseline) |
 | `cmdline_add` | optional: words the parent adds to the kernel's command line at this start, separated from it by one space. Only `glassine.deploy.once=<deployment id>` (010 FR-042) is allowed. A parent that can't add it ignores it: it is a one-shot request, and the ordinary pick is never wrong |
 | `why` | informative: `default`, `limit`, `request`, `choice`, `no-record`, `not-written` |
@@ -436,7 +436,7 @@ The record in use already carries the loader's own writes for this start (the co
 | an answer whose CRC line is missing or wrong, whose first line isn't `format=1`, or whose `boot` is missing, repeated or not one of the four forms | boots its baseline |
 | `format` newer than it knows | boots its baseline |
 | `boot=baseline` | boots its baseline |
-| `boot=recovery` | takes its recovery path, as if its own recovery request were set |
+| `boot=recovery` | starts the GlassineOS recovery: from its own partition where the device has one (the Note Air: `glassine-recovery`), and when that is missing or holds no usable image, its recovery path as if its own recovery request were set. The parent's own recovery request always means that second path, the other system's recovery on a device that keeps one |
 | `boot=set:<id>` | boots the set if it has a source for that id whose own checks pass (on the Note Air, the block-list record of [blocklist.md](blocklist.md) naming that image id, whose sha256 is `set_rec`); else, and on any failure on the way, its baseline |
 | `boot=other:<name>` | a name it announced: starts that system at this start only, writing nothing that changes a later start ("The other system"); a name it didn't announce, and any failure before that system's kernel runs: its baseline |
 
