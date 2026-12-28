@@ -33,7 +33,7 @@ echo d1 > $W/run/glassine/booted
 
 : > $C
 ok "no glassine.devmode=usb: exit 0, nothing started, nothing made, nothing said" "dm start && [ ! -s $C ] && [ ! -e $DM ] && [ ! -e $R ] && [ ! -s $W/out ]"
-ok "status without it: off, exit 1" "dm status; [ \$? = 1 ] && grep -q 'off (no glassine.devmode=usb)' $W/out"
+ok "status without it: off, exit 1" "dm status; [ \$? = 1 ] && grep -q '^off (not switched on' $W/out"
 echo 'console=ttyS0 glassine.devmode=usb' > $W/cmdline
 echo bare:b1 > $W/run/glassine/booted
 ok "a bare boot: no developer folder, no SSH, said" "dm start && [ ! -s $C ] && [ ! -e $DM ] && grep -q 'a bare boot: no developer folder' $W/out"
@@ -76,6 +76,19 @@ reset
 ok "a controller that appears late: start waits for it, then the gadget on it and SSH" "GLASSINE_DEVMODE_UDC_WAIT=20 dm start && grep -q 'waiting up to 20 s' $W/out && [ \"\$(cat $W/cfg/usb_gadget/glassine-devmode/UDC)\" = late_udc.0 ] && grep -q '^sshd -f' $C"
 reset; rmdir $W/udc/late_udc.0
 ok "usage" "dm frob; [ \$? = 2 ]"
+
+# the USB switch (specs/017), without the word on the command line
+: > $W/cmdline; reset; rm -rf $DM
+ok "wanted: not while nothing is switched on" "! dm wanted && dm start && [ ! -s $C ]"
+mkdir -p $W/udc/dummy_udc.0
+ok "usb on: at once" "dm usb on && [ -e $DM/usb ] && grep -q '^sshd -f' $C && dm status && [ \"\$(cat $W/run/glassine/devmode)\" = usb ]"
+ok "state" "dm state && grep -qx usb=on $W/out && grep -qx usb_addr=10.0.9.1 $W/out && grep -qx wifi=off $W/out && grep -qx here=offline $W/out"
+ok "the next start brings it up" "dm stop; [ ! -e $W/run/glassine/devmode ] && : > $C && dm wanted && dm start && grep -q '^sshd -f' $C"
+SP=$(cat $R/sshd.pid)
+ok "usb off: at once, and no longer at the start" "dm usb off && ! kill -0 $SP 2>/dev/null && gone && [ ! -e $W/run/glassine/devmode ] && ! dm wanted"
+rmdir $W/udc/dummy_udc.0
+ok "usb on without a controller: fails, stays off" "! GLASSINE_DEVMODE_UDC_WAIT=1 dm usb on && [ ! -e $DM/usb ]"
+ok "usb on without DEVMODE_ADDR: fails, state says none" "! BC=$W/board.conf.noaddr dm usb on && BC=$W/board.conf.noaddr dm state && grep -qx usb=none $W/out"
 
 echo "$fails failed"
 [ $fails = 0 ]

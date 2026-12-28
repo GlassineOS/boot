@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# NetworkManager dispatcher: developer access over Wi-Fi follows the network
+# (glassine-devmode, specs/017). Does nothing while it is switched off.
+case ${2:-} in
+up|down|dhcp4-change|reapply) exec /usr/sbin/glassine-devmode wifi sync ;;
+esac
+exit 0

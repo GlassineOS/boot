@@ -46,7 +46,7 @@ the deployment's layers on userdata) and manages them with `glassine-deploy`:
 | `sbin/glassine-switch-hook`, `openrc/glassine-switch` | the shutdown switch: a staged deployment is carried and selected at a shutdown the user started (`--user-shutdown` from the power menu) with the charger or enough battery; a service of the OpenRC shutdown runlevel |
 | `openrc/glassine-mount-ro` | userdata and the system partition read-only at power-off, after OpenRC's `mount-ro` (which no longer sees them): no journal replay at the next boot; a service of the OpenRC shutdown runlevel; before that, where the shell left `/run/glassine/screen-keep`, the override "leave the screen" (`glassine-splash-store`), so the shutdown screen stays through the next start |
 | `conf/deploy.conf.example` | where the system partition and userdata are |
-| `sbin/glassine-devmode`, `openrc/glassine-devmode` | developer access to the booted system with `glassine.devmode=usb` only: USB network, address server and an SSH server on `DEVMODE_ADDR` with the developer folder's keys (below) |
+| `sbin/glassine-devmode`, `openrc/glassine-devmode`, `networkmanager/60-glassine-devmode` | developer access to the booted system over USB and Wi-Fi, with keys only, when it is switched on (below) |
 | `sbin/glassine-device-seed`, `openrc/glassine-device-seed`, `lib/glassine-device.sh` | device data: the files a device takes from its own partitions (its package's `/usr/share/glassine/device-data.list`), copied once into a verified seed on the board's `DEVICE_PART` and bound read-only on `/run/glassine/device`; the initramfs step and the seed service ([kernel-artifacts.md](docs/kernel-artifacts.md#device-data-files-from-the-device-itself)) |
 | `test/` | host tests in an Alpine container |
 
@@ -129,26 +129,40 @@ that let a host drive test boots. **Anyone with a USB cable gets root**, so it i
 off by default and only for development. A board config for end users must never
 put it in `CMDLINE`. Without it, nothing listens on USB.
 
-The same word gives developer access to the booted system, with keys only
-(`glassine-devmode`, an OpenRC service of the default runlevel): on a deployment's
-boot it brings up the USB network at `DEVMODE_ADDR` (an NCM gadget), serves addresses
-from `DEVMODE_DHCP_START`–`DEVMODE_DHCP_END`, and runs an OpenSSH server listening
-only on `DEVMODE_ADDR`. It accepts the keys in the developer folder, `devmode/` under
-the userdata prefix (`root:root`, `0700`, kept by every reset), and nothing else: no
-passwords, root only. The host keys are made there on the first start. The first key
-gets there from the running system (an administrator writes
-`devmode/authorized_keys`) or from the recovery, which can write userdata. A bare boot
-has no developer folder, so no SSH; the initramfs's shell above stays the way in. The
-booted system reads the board keys from `/etc/glassine-bootimg/board.conf`, which the
-image builder installs, and needs `openssh-server` (OpenSSH, because its server takes
-the authorized keys file, the host keys and the listen address from its configuration;
-dropbear reads `authorized_keys` only from the user's home) and `busybox-extras` (the
-address server). The service starts it in the background: the USB device controller
-can appear only after the device manager's coldplug (its PHY waits for regulators a
-module provides), so it waits for one, up to 90 s (`GLASSINE_DEVMODE_UDC_WAIT`), and
-tells NetworkManager, when it runs, to leave the USB interface alone. Its messages go
-to the kernel log. `glassine-devmode status` says what runs. Without
-`glassine.devmode=usb` it starts no USB function, address server or SSH server.
+Developer access to the **booted** system is separate from that and takes keys only
+(`glassine-devmode`, an OpenRC service of the default runlevel;
+[specs/017](specs/017-developer-access-switch/spec.md)). It has two switches, both off in
+every image:
+
+- **USB** (`glassine-devmode usb on|off`, or the word above for one image): the USB network
+  at `DEVMODE_ADDR` (an NCM gadget), addresses from `DEVMODE_DHCP_START`–`DEVMODE_DHCP_END`,
+  and an OpenSSH server listening only on `DEVMODE_ADDR`.
+- **Wi-Fi** (`glassine-devmode wifi on|off`): an OpenSSH server listening only on the
+  device's address in the network it was turned on in, until the next start (`wifi keep on`:
+  across starts). `wifi here` approves another network. An open network can't be approved. A
+  NetworkManager dispatcher script (`60-glassine-devmode`) makes it follow the network.
+
+Both let in root with a key from the developer folder, and nothing else: no passwords. A new
+computer is allowed on the device: `glassine-devmode pair`, then connect; `state` shows the
+computer's fingerprint and address, and `allow FINGERPRINT` lets that connection through. Compare
+the fingerprint with the computer's (`ssh-keygen -lf ~/.ssh/id_ed25519.pub`). `keys` lists the
+approved computers, `remove FINGERPRINT` removes one and ends the open connections. In
+GlassineOS/shell, Settings > About > Developer access does all of this.
+**An approved computer has full control of the device and everything on it.**
+
+The developer folder is `devmode/` under the userdata prefix (`root:root`, `0700`, kept by every
+reset): `authorized_keys`, the switches, the approved networks and the host key, which is made on
+the first start. An administrator or the recovery can put `authorized_keys` there, too. A bare
+boot has no developer folder, so no SSH; the initramfs's shell above stays the way in. The booted
+system reads the board keys from `/etc/glassine-bootimg/board.conf`, which the image builder
+installs, and needs `openssh-server` (OpenSSH, because its server takes the keys file, the host
+keys and the listen address from its configuration; dropbear reads `authorized_keys` only from the
+user's home) and `busybox-extras` (the address server). The service starts it in the background:
+the USB device controller can appear only after the device manager's coldplug (its PHY waits for
+regulators a module provides), so it waits for one, up to 90 s (`GLASSINE_DEVMODE_UDC_WAIT`), and
+tells NetworkManager, when it runs, to leave the USB interface alone. Its messages go to the
+kernel log. `glassine-devmode status` says what runs. With nothing switched on it starts no USB
+function, address server or SSH server.
 
 In developer mode, image builders can extend the initramfs with hooks
 (`build-initramfs.sh --hook FILE --extra DIR`). The hooks register for three stages:

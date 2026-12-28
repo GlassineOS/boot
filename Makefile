@@ -57,6 +57,7 @@ install: glassine-reboot glassine-slot glassine-layer
 	install -Dm755 openrc/glassine-device-seed $(DESTDIR)$(SYSCONFDIR)/init.d/glassine-device-seed
 	install -Dm755 sbin/glassine-devmode $(DESTDIR)$(PREFIX)/sbin/glassine-devmode
 	install -Dm755 openrc/glassine-devmode $(DESTDIR)$(SYSCONFDIR)/init.d/glassine-devmode
+	install -Dm755 networkmanager/60-glassine-devmode $(DESTDIR)$(PREFIX)/lib/NetworkManager/dispatcher.d/60-glassine-devmode
 	install -Dm644 conf/deploy.conf.example $(DESTDIR)$(PREFIX)/share/glassine-boot/deploy.conf.example
 	install -Dm755 sbin/glassine-reboot-clean $(DESTDIR)$(PREFIX)/sbin/glassine-reboot-clean
 	install -Dm755 sbin/reboot $(DESTDIR)$(PREFIX)/sbin/reboot

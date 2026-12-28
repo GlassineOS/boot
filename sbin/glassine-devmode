@@ -1,22 +1,38 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-2.0-or-later
-# glassine-devmode: developer access to the booted system over USB, only when
-# the kernel command line has glassine.devmode=usb (README, "Developer mode").
+# glassine-devmode: developer access to the booted system over USB and Wi-Fi
+# (README, "Developer mode"; specs/006, specs/017). Off unless it was switched on
+# here or, USB only, the kernel command line has glassine.devmode=usb.
 #
-#   glassine-devmode start   the USB network at the board's DEVMODE_ADDR, an
-#                            address server for its developer range, and an SSH
-#                            server listening only on DEVMODE_ADDR: keys only,
-#                            from the developer folder; no passwords
-#   glassine-devmode stop    all of it down again
+#   glassine-devmode start   what is switched on. USB: the USB network at the
+#                            board's DEVMODE_ADDR, an address server for its
+#                            developer range, and an SSH server listening only on
+#                            DEVMODE_ADDR. Wi-Fi: an SSH server listening only on
+#                            the address in an approved network. Keys only, from
+#                            the developer folder; no passwords
+#   glassine-devmode stop    all of it down again (the switches stay)
 #   glassine-devmode status  what runs (exit 0 = running)
+#   glassine-devmode wanted  exit 0 = something is switched on
+#   glassine-devmode usb on|off
+#   glassine-devmode wifi on        on the network it is on, until the next start
+#                    wifi keep on|off   across starts too, or not
+#                    wifi here      on the network it is on, too
+#                    wifi off       and forget the networks
+#                    wifi sync      follow the network (the dispatcher script)
+#   glassine-devmode pair [off]     wait two minutes for a new computer, or stop
+#   glassine-devmode allow|deny FINGERPRINT    a computer that tries to connect
+#   glassine-devmode keys           the approved computers: FINGERPRINT TYPE NAME
+#   glassine-devmode remove FINGERPRINT        and end the open connections
+#   glassine-devmode state          all of it for a program
+#   glassine-devmode offered ...    called by the SSH server for an unknown key
 #
 # The developer folder is devmode/ under the userdata prefix (root:root, 0700):
-# authorized_keys (put there by an administrator of the running system, or by
-# the recovery) and the SSH host keys, made on the first start. No reset
-# touches it. A bare boot has no developer folder, so no SSH; the initramfs's
-# developer shell stays the way in.
+# authorized_keys (computers allowed here, or put there by an administrator or
+# the recovery), the switches usb and wifi, networks (the approved ones), and the
+# SSH host key, made on the first start. No reset touches it. A bare boot has no
+# developer folder, so no SSH; the initramfs's developer shell stays the way in.
 #
-# Without glassine.devmode=usb nothing starts: no USB function, no address
+# With nothing switched on nothing starts: no USB function, no address
 # server, no SSH server. The board keys (DEVMODE_ADDR, DEVMODE_NETMASK,
 # DEVMODE_DHCP_START, DEVMODE_DHCP_END, USB_VENDOR, USB_PRODUCT,
 # USB_MANUFACTURER) come from /etc/glassine-bootimg/board.conf; the userdata
@@ -28,8 +44,8 @@
 # interface instead of the USB gadget (a test harness has no USB device side).
 # For the host test: GLASSINE_PROC_CMDLINE, GLASSINE_DEVMODE_RUN,
 # GLASSINE_DEVMODE_GADGET (configfs gadget directory), GLASSINE_DEVMODE_UDC
-# (/sys/class/udc), GLASSINE_DEVMODE_SSHD (/usr/sbin/sshd), GLASSINE_BOARD_CONF,
-# GLASSINE_DEPLOY_CONF.
+# (/sys/class/udc), GLASSINE_DEVMODE_SSHD (/usr/sbin/sshd), GLASSINE_DEVMODE_PORT,
+# GLASSINE_BOARD_CONF, GLASSINE_DEPLOY_CONF.
 #
 # The USB device controller can appear well after the service starts (its PHY
 # waits for regulators that a module provides, so it binds after the device
@@ -46,6 +62,8 @@ UDCDIR=${GLASSINE_DEVMODE_UDC:-/sys/class/udc}
 NETDEV=${DEVMODE_NETDEV:-}
 SSHD=${GLASSINE_DEVMODE_SSHD:-/usr/sbin/sshd}
 UDC_WAIT=${GLASSINE_DEVMODE_UDC_WAIT:-90}
+PORT=${GLASSINE_DEVMODE_PORT:-22}
+PAIR_S=120 HOLD_S=60 OFFERS=5     # a wait for a computer; for an answer; keys noted
 
 USERDATA_MNT=/run/glassine/userdata USERDATA_PREFIX=media/glassine RUN_DIR=/run/glassine
 # shellcheck source=/dev/null
@@ -55,6 +73,7 @@ USB_VENDOR=0x1d6b USB_PRODUCT=0x0104 USB_MANUFACTURER=GlassineOS
 # shellcheck source=/dev/null
 [ -r "$BOARD" ] && . "$BOARD"
 D=$USERDATA_MNT/$USERDATA_PREFIX/devmode
+SELF=${GLASSINE_DEVMODE_SELF:-/usr/sbin/glassine-devmode}
 
 # to stderr, the kernel log and the system log (the service runs it in the
 # background with no terminal; a system log on disk keeps the messages after
@@ -111,27 +130,82 @@ usbnet_down() {
 }
 
 running() { [ -s "$RUN/$1.pid" ] && kill -0 "$(cat "$RUN/$1.pid")" 2>/dev/null; }
+uptime_s() { read -r _u _ < /proc/uptime; echo "${_u%%.*}"; }
 
-start() {
-    asked || return 0
-    say "starting (glassine.devmode=usb)"
-    [ -n "$DEVMODE_ADDR" ] || { say "glassine.devmode=usb, but $BOARD has no DEVMODE_ADDR: nothing started"; return 0; }
-    folder || return 0
-    running sshd && { say "already running"; return 0; }
+# one at a time: usb, wifi and keys each (what is started gets no copy of 9)
+locked() { _l=$1; shift; ( flock 9; "$@" ) 9> "$RUN/$_l.lock"; }
+
+# ends a server and its open connections
+end_sshd() {
+    if running "$1"; then
+        _p=$(cat "$RUN/$1.pid")
+        _c=$(pgrep -P "$_p")
+        # shellcheck disable=SC2086
+        kill "$_p" $_c 2>/dev/null
+    fi
+    rm -f "$RUN/$1.pid" "$RUN/$1.addr"
+    note
+}
+
+# for everyone (the bar): what listens
+note() {
+    _w=''
+    running sshd && _w="usb"
+    running sshd-wifi && _w="${_w:+$_w }wifi"
+    if [ -z "$_w" ]; then rm -f "$RUN_DIR/devmode"; return 0; fi
+    echo "$_w" > "$RUN_DIR/.devmode.$$" && chmod 0644 "$RUN_DIR/.devmode.$$" && mv -f "$RUN_DIR/.devmode.$$" "$RUN_DIR/devmode"
+}
+
+# the folder, the run directory, the host key and the servers' copy of the keys
+prepare() {
+    folder || return 1
     mkdir -p "$RUN" && chmod 0700 "$RUN" || return 1
-    if [ ! -s "$D/ssh_host_ed25519_key" ]; then
-        ssh-keygen -q -t ed25519 -N '' -C glassine-devmode -f "$D/ssh_host_ed25519_key" || { say "cannot make the ed25519 host key"; return 1; }
-        say "made the ed25519 host key in $D"
-    fi
-    [ -e "$D/authorized_keys" ] || say "no $D/authorized_keys yet: nobody can log in (an administrator or the recovery puts the keys there)"
-    # sshd reads the keys from a copy in $RUN: its StrictModes check walks every
-    # directory above the keys file, and userdata's may belong to another system
-    # (Android's media directory is media_rw, group-writable); a changed key
-    # takes effect at the next start
-    rm -f "$RUN/authorized_keys"
-    if [ -e "$D/authorized_keys" ]; then
-        cp "$D/authorized_keys" "$RUN/authorized_keys" && chmod 0600 "$RUN/authorized_keys" || { say "cannot copy the keys to $RUN"; return 1; }
-    fi
+    locked keys host_key && locked keys copy_keys
+}
+host_key() {
+    [ -s "$D/ssh_host_ed25519_key" ] && return 0
+    ssh-keygen -q -t ed25519 -N '' -C glassine-devmode -f "$D/ssh_host_ed25519_key" || { say "cannot make the ed25519 host key"; return 1; }
+    say "made the ed25519 host key in $D"
+}
+# sshd reads the keys from a copy in $RUN: its StrictModes check walks every
+# directory above the keys file, and userdata's may belong to another system
+# (Android's media directory is media_rw, group-writable)
+copy_keys() {
+    [ -e "$D/authorized_keys" ] || { rm -f "$RUN/authorized_keys"; return 0; }
+    cp "$D/authorized_keys" "$RUN/.keys" && chmod 0600 "$RUN/.keys" && mv -f "$RUN/.keys" "$RUN/authorized_keys" || { say "cannot copy the keys to $RUN"; return 1; }
+}
+
+# serve NAME ADDRESS: an SSH server on that address only
+serve() {
+    cat > "$RUN/$1_config" <<EOC
+# glassine-devmode: made at each start; the developer folder is $D
+ListenAddress $2
+Port $PORT
+HostKey $D/ssh_host_ed25519_key
+AuthorizedKeysFile $RUN/authorized_keys
+AuthorizedKeysCommand $SELF offered %t %k %C
+AuthorizedKeysCommandUser root
+AllowUsers root
+PubkeyAuthentication yes
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PermitRootLogin prohibit-password
+PermitEmptyPasswords no
+StrictModes yes
+Subsystem sftp internal-sftp
+PidFile $RUN/$1.pid
+EOC
+    "$SSHD" -f "$RUN/$1_config" 9>&- || return 1
+    # (it writes its pid once it listens)
+    _t=0; while ! running "$1" && [ "$_t" -lt 30 ]; do sleep 0.1; _t=$((_t + 1)); done
+    running "$1" || return 1
+    echo "$2" > "$RUN/$1.addr"
+    note
+}
+
+usb_up() {
+    running sshd && { say "already running"; return 0; }
+    [ -e "$D/authorized_keys" ] || say "no $D/authorized_keys yet: nobody can log in until a computer is allowed (or an administrator or the recovery puts the keys there)"
     IF=$(usbnet) || { say "the USB network did not come up"; usbnet_down; return 1; }
     # NetworkManager would otherwise take the new interface over (an automatic
     # wired connection) and drop the address below
@@ -143,44 +217,236 @@ start() {
         printf 'start %s\nend %s\ninterface %s\noption subnet %s\nlease_file %s/udhcpd.leases\npidfile %s/udhcpd.pid\n' \
             "$DEVMODE_DHCP_START" "$DEVMODE_DHCP_END" "$IF" "$DEVMODE_NETMASK" "$RUN" "$RUN" > "$RUN/udhcpd.conf"
         touch "$RUN/udhcpd.leases"
-        busybox-extras udhcpd "$RUN/udhcpd.conf" || say "the address server did not start"
+        busybox-extras udhcpd "$RUN/udhcpd.conf" 9>&- || say "the address server did not start"
     fi
-    cat > "$RUN/sshd_config" <<EOC
-# glassine-devmode: made at each start; the developer folder is $D
-ListenAddress $DEVMODE_ADDR
-Port 22
-HostKey $D/ssh_host_ed25519_key
-AuthorizedKeysFile $RUN/authorized_keys
-PubkeyAuthentication yes
-PasswordAuthentication no
-KbdInteractiveAuthentication no
-PermitRootLogin prohibit-password
-PermitEmptyPasswords no
-StrictModes yes
-PidFile $RUN/sshd.pid
-EOC
-    "$SSHD" -f "$RUN/sshd_config" || { say "the SSH server did not start"; stop; return 1; }
+    serve sshd "$DEVMODE_ADDR" || { say "the SSH server did not start"; usb_down; return 1; }
     say "SSH on $DEVMODE_ADDR ($IF), keys from $D/authorized_keys"
+}
+usb_down() {
+    end_sshd sshd
+    running udhcpd && kill "$(cat "$RUN/udhcpd.pid")" 2>/dev/null
+    rm -f "$RUN/udhcpd.pid"
+    usbnet_down
+}
+
+wifi_wanted() { [ -e "$D/wifi" ] || [ -e "$RUN/wifi" ]; }
+
+# the Wi-Fi network it is on: NET (its connection), NAME, ADDR, and HERE =
+# offline, open (anyone can imitate it), other (not approved) or ok
+network() {
+    NET='' NAME='' ADDR='' HERE=offline
+    command -v nmcli >/dev/null 2>&1 || return 0
+    _a=$(nmcli -t -f TYPE,UUID,DEVICE connection show --active 2>/dev/null | grep '^802-11-wireless:' | head -n 1)
+    [ -n "$_a" ] || return 0
+    _a=${_a#*:}; NET=${_a%%:*} _dev=${_a#*:}
+    ADDR=$(nmcli -g IP4.ADDRESS device show "$_dev" 2>/dev/null | head -n 1); ADDR=${ADDR%%/*}
+    case $ADDR in ''|*[!0-9.]*) ADDR='' NET=''; return 0 ;; esac
+    NAME=$(nmcli -e no -g connection.id connection show "$NET" 2>/dev/null | head -n 1)
+    case $(nmcli -g 802-11-wireless-security.key-mgmt connection show "$NET" 2>/dev/null) in
+    wpa-psk|sae|wpa-eap|wpa-eap-suite-b-192) ;;
+    *) HERE=open; return 0 ;;
+    esac
+    HERE=other
+    grep -qxF "$NET" "$D/networks" 2>/dev/null && HERE=ok
+    return 0
+}
+
+wifi_sync() {
+    wifi_wanted && network || HERE=off
+    if [ "$HERE" != ok ]; then
+        running sshd-wifi && { say "Wi-Fi: no approved network any more ($HERE)"; end_sshd sshd-wifi; }
+        return 0
+    fi
+    running sshd-wifi && [ "$(cat "$RUN/sshd-wifi.addr" 2>/dev/null)" = "$ADDR" ] && return 0
+    end_sshd sshd-wifi
+    serve sshd-wifi "$ADDR" || { say "the SSH server did not start on $ADDR"; end_sshd sshd-wifi; return 1; }
+    say "SSH on $ADDR (Wi-Fi), keys from $D/authorized_keys"
+}
+
+# approve the network it is on (add: besides the others)
+approve() {
+    network
+    case $HERE in
+    offline) say "Wi-Fi: not on a network"; return 1 ;;
+    open) say "Wi-Fi: an open network can't be approved, anyone can imitate it"; return 1 ;;
+    esac
+    [ "$1" = add ] || rm -f "$D/networks"
+    grep -qxF "$NET" "$D/networks" 2>/dev/null || echo "$NET" >> "$D/networks"
+}
+wifi() {
+    case $1 in
+    on) approve only && : > "$RUN/wifi" && wifi_sync ;;
+    here) wifi_wanted || { say "Wi-Fi is off"; return 1; }; approve add && wifi_sync ;;
+    keep-on) wifi_wanted || { say "Wi-Fi is off"; return 1; }; : > "$RUN/wifi" && : > "$D/wifi" ;;
+    keep-off) [ ! -e "$D/wifi" ] || { : > "$RUN/wifi" && rm -f "$D/wifi"; } ;;
+    off) rm -f "$D/wifi" "$RUN/wifi" "$D/networks"; wifi_sync ;;
+    sync) wifi_sync ;;
+    esac
+}
+
+pairing() {
+    _until=$(cat "$RUN/pair" 2>/dev/null) || return 1
+    [ "$(uptime_s)" -lt "${_until:-0}" ]
+}
+finger() { printf '%s\n' "$1" | ssh-keygen -lf - 2>/dev/null | cut -d' ' -f2; }
+known() { grep -qF -- "$1" "$RUN/authorized_keys" 2>/dev/null; }
+
+# the SSH server asks about a key that isn't in its file: TYPE KEY "ADDRESS PORT ..."
+# Prints the key once it is allowed.
+offered() {
+    pairing || return 0
+    case $1 in ssh-*|ecdsa-*|sk-*) ;; *) return 0 ;; esac
+    case $1 in *[!A-Za-z0-9@.-]*) return 0 ;; esac
+    case $2 in ''|*[!A-Za-z0-9+/=]*) return 0 ;; esac
+    known "$2" && return 0
+    _f=$(finger "$1 $2")
+    case $_f in SHA256:*) ;; *) return 0 ;; esac
+    grep -qxF "$_f" "$RUN/denied" 2>/dev/null && return 0
+    _o=$RUN/offers/$(printf %s "${_f#SHA256:}" | tr / _)
+    locked keys note_offer "$_o" "$_f" "$1" "$2" "${3%% *}" || return 0
+    _end=$(($(uptime_s) + HOLD_S))
+    while [ "$(uptime_s)" -lt "$_end" ] && pairing; do
+        known "$2" && { echo "$1 $2"; return 0; }
+        [ -e "$_o" ] || return 0
+        sleep 0.5
+    done
+    return 0
+}
+note_offer() {
+    mkdir -p "$RUN/offers"
+    [ -e "$1" ] || [ "$(ls "$RUN/offers" | wc -l)" -lt "$OFFERS" ] || return 1
+    echo "$2 $3 $4 $5" > "$RUN/.offer" && mv -f "$RUN/.offer" "$1"
+}
+answer() {      # allow|deny FINGERPRINT
+    _o=$RUN/offers/$(printf %s "${2#SHA256:}" | tr / _)
+    [ -e "$_o" ] || { say "no computer with this fingerprint is waiting"; return 1; }
+    read -r _f _type _key _from < "$_o"
+    if [ "$1" = allow ]; then
+        # (a file somebody wrote may lack the last line's end)
+        { [ ! -s "$D/authorized_keys" ] || [ -z "$(tail -c 1 "$D/authorized_keys")" ] || echo; echo "$_type $_key $_from $(date +%Y-%m-%d)"; } >> "$D/authorized_keys" && chmod 0600 "$D/authorized_keys" && copy_keys || return 1
+        say "a computer was allowed: $_f ($_from)"
+    else
+        echo "$_f" >> "$RUN/denied"
+    fi
+    rm -f "$_o"
+}
+pair_end() { rm -rf "$RUN/pair" "$RUN/offers" "$RUN/denied"; }
+
+keys() {
+    [ -e "$D/authorized_keys" ] || return 0
+    while IFS= read -r _line || [ -n "$_line" ]; do
+        case $_line in ''|'#'*) continue ;; esac
+        printf '%s\n' "$_line" | ssh-keygen -lf - 2>/dev/null
+    done < "$D/authorized_keys" | sed -nE 's/^[0-9]+ ([^ ]+) (.*) \(([^()]*)\)$/\1 \3 \2/p'
+}
+drop_key() {
+    [ -e "$D/authorized_keys" ] || return 1
+    _n=0; ( umask 077; : > "$D/.keys" )
+    while IFS= read -r _line || [ -n "$_line" ]; do
+        case $_line in ''|'#'*) ;; *) [ "$(finger "$_line")" != "$1" ] || { _n=1; continue; } ;; esac
+        printf '%s\n' "$_line" >> "$D/.keys"
+    done < "$D/authorized_keys"
+    [ "$_n" = 1 ] || { rm -f "$D/.keys"; say "no computer with this fingerprint"; return 1; }
+    mv -f "$D/.keys" "$D/authorized_keys" && copy_keys || return 1
+    say "a computer was removed: $1"
+}
+drop_connections() {
+    for _n in sshd sshd-wifi; do
+        running "$_n" || continue
+        _c=$(pgrep -P "$(cat "$RUN/$_n.pid")")
+        # shellcheck disable=SC2086
+        [ -z "$_c" ] || kill $_c 2>/dev/null
+    done
+    return 0
+}
+
+state() {
+    if [ -z "$DEVMODE_ADDR" ]; then echo usb=none
+    elif [ -e "$D/usb" ] || running sshd; then echo usb=on
+    else echo usb=off; fi
+    running sshd && echo "usb_addr=$DEVMODE_ADDR"
+    if wifi_wanted; then echo wifi=on; else echo wifi=off; fi
+    if [ -e "$D/wifi" ]; then echo keep=1; else echo keep=0; fi
+    network
+    echo "here=$HERE"
+    [ -n "$NAME" ] && echo "network=$NAME"
+    running sshd-wifi && echo "wifi_addr=$(cat "$RUN/sshd-wifi.addr")"
+    [ -s "$D/ssh_host_ed25519_key.pub" ] && echo "device=$(finger "$(cat "$D/ssh_host_ed25519_key.pub")")"
+    pairing && echo pairing=1
+    keys | sed 's/^/computer /'
+    for _o in "$RUN"/offers/*; do
+        [ -e "$_o" ] && pairing && read -r _f _type _ _from < "$_o" && echo "offer $_f $_type $_from"
+    done
+    return 0
+}
+
+start() {
+    if asked || [ -e "$D/usb" ]; then
+        if asked; then say "starting (glassine.devmode=usb)"; else say "starting (USB is switched on)"; fi
+        if [ -z "$DEVMODE_ADDR" ]; then say "USB is asked for, but $BOARD has no DEVMODE_ADDR: nothing started"
+        else prepare || return 0; locked usb usb_up || return 1; fi
+    fi
+    [ -e "$D/wifi" ] || return 0
+    prepare || return 0
+    locked wifi wifi_sync
 }
 
 stop() {
-    for _p in sshd udhcpd; do
-        running "$_p" && kill "$(cat "$RUN/$_p.pid")" 2>/dev/null
-        rm -f "$RUN/$_p.pid"
-    done
-    usbnet_down
+    [ -d "$RUN" ] || { usbnet_down; return 0; }
+    pair_end
+    rm -f "$RUN/wifi"       # on until the next start (a soft restart may keep /run)
+    end_sshd sshd-wifi
+    usb_down
     return 0
 }
 
 status() {
-    if running sshd; then echo "running: SSH on $DEVMODE_ADDR"; return 0; fi
-    asked || { echo "off (no glassine.devmode=usb)"; return 1; }
+    _r=1
+    running sshd && { echo "running: SSH on $DEVMODE_ADDR"; _r=0; }
+    running sshd-wifi && { echo "running: SSH on $(cat "$RUN/sshd-wifi.addr") (Wi-Fi)"; _r=0; }
+    [ $_r = 0 ] && return 0
+    wanted || { echo "off (not switched on, no glassine.devmode=usb)"; return 1; }
     echo "not running"; return 1
 }
+wanted() { asked || [ -e "$D/usb" ] || [ -e "$D/wifi" ] || [ -e "$RUN/wifi" ]; }
+
+usage() { echo "usage: glassine-devmode start|stop|status|wanted|state | usb on|off | wifi on|here|off|sync|keep on|keep off | pair [off] | allow|deny|remove FINGERPRINT | keys" >&2; exit 2; }
+fingerprint() { case ${1:-} in SHA256:*[!A-Za-z0-9+/]*|SHA256:) usage ;; SHA256:*) ;; *) usage ;; esac; }
 
 case ${1:-} in
 start) start ;;
 stop) stop ;;
 status) status ;;
-*) echo "usage: glassine-devmode start|stop|status" >&2; exit 2 ;;
+wanted) wanted ;;
+state) state ;;
+usb)
+    case ${2:-} in
+    on)
+        [ -n "$DEVMODE_ADDR" ] || { say "$BOARD has no DEVMODE_ADDR: no USB access on this board"; exit 1; }
+        prepare || exit 1
+        # (the controller is there by now, or there is none)
+        [ -n "${GLASSINE_DEVMODE_UDC_WAIT:-}" ] || UDC_WAIT=5
+        : > "$D/usb"
+        locked usb usb_up || { rm -f "$D/usb"; exit 1; } ;;
+    off) rm -f "$D/usb"; [ ! -d "$RUN" ] || locked usb usb_down ;;
+    *) usage ;;
+    esac ;;
+wifi)
+    case "${2:-} ${3:-}" in
+    'on '|'here '|'off ') prepare && locked wifi wifi "$2" ;;
+    'keep on'|'keep off') prepare && locked wifi wifi "keep-$3" ;;
+    'sync ') wifi_wanted || exit 0; prepare && locked wifi wifi_sync ;;
+    *) usage ;;
+    esac ;;
+pair)
+    case ${2:-} in
+    '') prepare || exit 1; pairing || pair_end; echo $(($(uptime_s) + PAIR_S)) > "$RUN/pair" ;;
+    off) pair_end ;;
+    *) usage ;;
+    esac ;;
+offered) [ $# = 4 ] || exit 0; offered "$2" "$3" "$4" ;;
+allow|deny) fingerprint "${2:-}"; [ -d "$RUN" ] && locked keys answer "$1" "$2" ;;
+keys) keys ;;
+remove) fingerprint "${2:-}"; prepare && locked keys drop_key "$2" && drop_connections ;;
+*) usage ;;
 esac
