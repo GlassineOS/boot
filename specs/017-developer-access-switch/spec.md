@@ -3,7 +3,7 @@
 **Feature branch:** `devmode-switch`
 **Created:** 2026-12-28 · **Status:** draft
 **Builds on:** [006](../006-device-data-storage-access/spec.md) (FR-021–FR-025: the developer
-folder, SSH over USB) · **Used by:** GlassineOS/shell `specs/030-developer-access` (the page)
+folder, SSH over USB) · **Used by:** GlassineOS/shell `specs/031-developer-access` (the page)
 **Input:** The owner: "what would it take to make dev mode toggleable in settings, perhaps together
 with a wireless counterpart ("wifi debugging")?"
 
