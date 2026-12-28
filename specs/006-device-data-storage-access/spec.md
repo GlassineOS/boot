@@ -200,7 +200,8 @@ function, no address server and no SSH server.
   anyone with a cable gets root there. `board.conf.example` and the README keep saying
   so, and that no board for end users may put `glassine.devmode` on its constant command
   line.
-- **FR-025**: Without `glassine.devmode=usb`, `boot` starts no USB network function,
+- **FR-025**: Without `glassine.devmode=usb`, and unless developer access was switched on
+  ([017](../017-developer-access-switch/spec.md)), `boot` starts no USB network function,
   address server or SSH server, and nothing `boot` ships listens on USB.
 
 ### Moving the seed tool

@@ -70,7 +70,7 @@ Home (`/home`) and Flatpak's system data (`/var/lib/flatpak`) are the directorie
 deployment sees the same files and no reset touches them (`reset` and `reset --full`
 keep them; no base or migrate list carries them). The same holds for the developer
 folder `devmode/` (`root:root`, `0700`), which `glassine-devmode` reads and makes on its
-first start with `glassine.devmode=usb` (README, "Developer mode"); nothing binds it.
+first start with developer access on (README, "Developer mode"; the switches are there, too); nothing binds it.
 
 - **Who binds them:** the initramfs, while it assembles the booted deployment's root
   (`gr_storage` in `lib/glassine-root.sh`, from `gr_boot`), before `switch_root`, so they
