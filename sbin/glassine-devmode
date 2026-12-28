@@ -183,7 +183,7 @@ ListenAddress $2
 Port $PORT
 HostKey $D/ssh_host_ed25519_key
 AuthorizedKeysFile $RUN/authorized_keys
-AuthorizedKeysCommand $SELF offered %t %k %C
+AuthorizedKeysCommand $SELF offered $2 %t %k %C
 AuthorizedKeysCommandUser root
 AllowUsers root
 PubkeyAuthentication yes
@@ -291,10 +291,13 @@ pairing() {
 finger() { printf '%s\n' "$1" | ssh-keygen -lf - 2>/dev/null | cut -d' ' -f2; }
 known() { grep -qF -- "$1" "$RUN/authorized_keys" 2>/dev/null; }
 
-# the SSH server asks about a key that isn't in its file: TYPE KEY "ADDRESS PORT ..."
+# the SSH server asks about a key that isn't in its file: OWN_ADDRESS TYPE KEY
+# "ADDRESS PORT ADDRESS PORT" (OpenSSH 10.3 puts its own address first, its manual says
+# the client's: the client's is the one that isn't OWN_ADDRESS)
 # Prints the key once it is allowed.
 offered() {
     pairing || return 0
+    _own=$1; shift
     case $1 in ssh-*|ecdsa-*|sk-*) ;; *) return 0 ;; esac
     case $1 in *[!A-Za-z0-9@.-]*) return 0 ;; esac
     case $2 in ''|*[!A-Za-z0-9+/=]*) return 0 ;; esac
@@ -303,7 +306,9 @@ offered() {
     case $_f in SHA256:*) ;; *) return 0 ;; esac
     grep -qxF "$_f" "$RUN/denied" 2>/dev/null && return 0
     _o=$RUN/offers/$(printf %s "${_f#SHA256:}" | tr / _)
-    locked keys note_offer "$_o" "$_f" "$1" "$2" "${3%% *}" || return 0
+    # shellcheck disable=SC2086
+    _from=$(set -- $3; [ "${1:-}" = "$_own" ] && echo "${3:-}" || echo "${1:-}")
+    locked keys note_offer "$_o" "$_f" "$1" "$2" "$_from" || return 0
     _end=$(($(uptime_s) + HOLD_S))
     while [ "$(uptime_s)" -lt "$_end" ] && pairing; do
         known "$2" && { echo "$1 $2"; return 0; }
@@ -444,7 +449,7 @@ pair)
     off) pair_end ;;
     *) usage ;;
     esac ;;
-offered) [ $# = 4 ] || exit 0; offered "$2" "$3" "$4" ;;
+offered) [ $# = 5 ] || exit 0; offered "$2" "$3" "$4" "$5" ;;
 allow|deny) fingerprint "${2:-}"; [ -d "$RUN" ] && locked keys answer "$1" "$2" ;;
 keys) keys ;;
 remove) fingerprint "${2:-}"; prepare && locked keys drop_key "$2" && drop_connections ;;

@@ -28,10 +28,10 @@ net() {
 }
 dm() { PATH="$W/bin:$PATH" GLASSINE_PROC_CMDLINE=$W/cmdline GLASSINE_DEVMODE_PORT=2222 glassine-devmode "$@" > $W/out 2>&1; }
 says() { dm state; grep -qx -- "$1" $W/out; }
-# a computer: S KEY ADDRESS COMMAND
+# a computer, at 127.0.0.9: S KEY ADDRESS COMMAND
 S() {
     _k=$1 _a=$2; shift 2
-    ssh -n -p 2222 -i $W/$_k -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=no \
+    ssh -n -b 127.0.0.9 -p 2222 -i $W/$_k -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=5 -o StrictHostKeyChecking=no \
         -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR root@"$_a" "$@"
 }
 fp() { ssh-keygen -lf $W/$1.pub | cut -d' ' -f2; }
@@ -54,9 +54,9 @@ ok "on until the next start only" "says keep=0 && [ ! -e $DM/wifi ]"
 ok "an unknown computer while none is expected: refused at once, nothing noted" "! S pc 127.0.0.2 true 2>/dev/null && [ ! -e $R/offers ]"
 ok "pair" "dm pair && says pairing=1"
 S pc 127.0.0.2 echo in > $W/pc.out 2>&1 & P=$!
-ok "its fingerprint and address are shown" "offer pc && says \"offer $(fp pc) ssh-ed25519 127.0.0.2\""
+ok "its fingerprint and its own address are shown" "offer pc && says \"offer $(fp pc) ssh-ed25519 127.0.0.9\""
 ok "allowed: that connection goes through" "dm allow $(fp pc) && wait $P && [ \"\$(cat $W/pc.out)\" = in ]"
-ok "it is on the list, with where it came from and the day" "dm keys && grep -qx \"$(fp pc) ED25519 127.0.0.2 $(date +%Y-%m-%d)\" $W/out && says \"computer $(fp pc) .*\""
+ok "it is on the list, with where it came from and the day" "dm keys && grep -qx \"$(fp pc) ED25519 127.0.0.9 $(date +%Y-%m-%d)\" $W/out && says \"computer $(fp pc) .*\""
 ok "the developer folder's file is root's alone" "[ \$(stat -c %a $DM/authorized_keys) = 600 ]"
 S pc2 127.0.0.2 true 2>/dev/null & P=$!
 ok "denied: refused, and not shown again" "offer pc2 && dm deny $(fp pc2) && ! wait $P && ! S pc2 127.0.0.2 true 2>/dev/null && ! says 'offer .*'"
@@ -69,12 +69,13 @@ ok "a password isn't even asked for" "ssh -n -p 2222 -o PubkeyAuthentication=no 
 dm pair
 for i in 1 2 3 4 5 6 7; do
     ssh-keygen -q -t ed25519 -N '' -f $W/m$i
-    glassine-devmode offered ssh-ed25519 "$(cut -d' ' -f2 $W/m$i.pub)" "10.0.0.$i 1 1 1" > /dev/null &
+    glassine-devmode offered 10.0.0.99 ssh-ed25519 "$(cut -d' ' -f2 $W/m$i.pub)" "$([ $((i % 2)) = 0 ] && echo "10.0.0.$i 5 10.0.0.99 22" || echo "10.0.0.99 22 10.0.0.$i 5")" > /dev/null &
 done
 sleep 2
+ok "the computer's address, whichever of the two the SSH server puts first" "says 'offer .* 10.0.0.[1-7]' && ! grep -q 10.0.0.99 $W/out"
 ok "five at most are noted" "dm state && [ \$(grep -c '^offer ' $W/out) = 5 ]"
 dm pair off; dm pair
-glassine-devmode offered 'ssh-x y' AAAA 'a 1'; glassine-devmode offered ssh-ed25519 'AAAA/../x y' 'a 1'
+glassine-devmode offered b 'ssh-x y' AAAA 'a 1'; glassine-devmode offered b ssh-ed25519 'AAAA/../x y' 'a 1'
 ok "a key with something else in it isn't" "[ ! -e $R/offers ]"
 dm pair off
 
