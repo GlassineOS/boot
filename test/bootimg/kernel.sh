@@ -217,6 +217,13 @@ ok "accept, a header v1 image on the default slot: no image to keep, nothing see
 head -c $SLOT /dev/zero > $W/slot.none
 ok "accept, no image on the default slot: nothing seeded" "seedcase $W/slot.none && cnot"
 rm -rf $W/c $W/slot.v1 $W/slot.none
+# another run of the tool while the default slot is written (Settings reads the status): this
+# run's copy of the old image and its writing marker are its own
+OTHER='/p/sbin/glassine-bootimg status >/dev/null 2>&1; /p/sbin/glassine-bootimg kernels >/dev/null 2>&1; [ -e /k/run/glassine-bootimg.writing ] || echo gone >> /k/gone; '
+cpy; rm -f $W/gone; corrupt 2
+ok "status and kernels during an accept whose writes fail: the old image still goes back" "! GLASSINE_BI_AFTER_BODY=\"\$OTHER\$GLASSINE_BI_AFTER_BODY\" inc $B accept 2>/dev/null && cmp -s $W/c/defslot $W/defslot && [ -z \"\$(ck writing)\" ]"
+ok "... and the marker the service's stop waits for stays while it writes" "[ ! -e $W/gone ] && [ ! -e $W/run/glassine-bootimg.writing ]"
+corrupt 0
 ok "accept: the default slot = the candidate" "$B accept 2>/dev/null && holds $W/defslot $IDA && [ \"\$(kv current)\" = 7.1.0-a ] && [ \"\$(kv current_img)\" = $IDA ]"
 ok "accept: the candidate keys, requested and writing cleared" "[ -z \"\$(kv candidate)\$(kv candidate_img)\$(kv tries)\$(kv requested)\$(kv writing)\$(kv writing_op)\" ]"
 ok "seeded: previous = the old release and the default slot's image, marked seeded=1" "[ \"\$(kv previous)\" = 6.0.0-old ] && [ \"\$(kv previous_img)\" = $OLDID ] && [ \"\$(gs_kv $BI/$OLDID.manifest seeded)\" = 1 ] && [ \"\$(gs_kv $BI/$OLDID.manifest release)\" = 6.0.0-old ] && cmp -s $BI/$OLDID.img $W/old.img"
