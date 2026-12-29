@@ -219,6 +219,7 @@ ok "accept, no image on the default slot: nothing seeded" "seedcase $W/slot.none
 rm -rf $W/c $W/slot.v1 $W/slot.none
 # another run of the tool while the default slot is written (Settings reads the status): this
 # run's copy of the old image and its writing marker are its own
+# shellcheck disable=SC2034  # used in the eval of ok
 OTHER='/p/sbin/glassine-bootimg status >/dev/null 2>&1; /p/sbin/glassine-bootimg kernels >/dev/null 2>&1; [ -e /k/run/glassine-bootimg.writing ] || echo gone >> /k/gone; '
 cpy; rm -f $W/gone; corrupt 2
 ok "status and kernels during an accept whose writes fail: the old image still goes back" "! GLASSINE_BI_AFTER_BODY=\"\$OTHER\$GLASSINE_BI_AFTER_BODY\" inc $B accept 2>/dev/null && cmp -s $W/c/defslot $W/defslot && [ -z \"\$(ck writing)\" ]"
