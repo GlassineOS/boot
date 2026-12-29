@@ -257,7 +257,13 @@ run trial-not "panic=10 rdinit=/init glassine.img=fedcba9876543210" /trial.conf
 ok "no roles: a failed start that is no trial powers off as before (no loop)" "grep -q '^poweroff -f' /calls.trial-not && ! grep -q '^reboot' /calls.trial-not"
 { cat /mbr.conf; echo HANDOFF=uefi; echo "DEFAULT_ROLE_MATCH=''"; } > /trial-uefi.conf
 run trial-uefi "panic=10 rdinit=/init glassine.img=$IMG" /trial-uefi.conf
-ok "another hand-off: as before (powers off)" "grep -q '^poweroff -f' /calls.trial-uefi && ! grep -q '^reboot' /calls.trial-uefi"
+ok "a PC (uefi, no BOOT_OFFSET): as before (powers off)" "grep -q '^poweroff -f' /calls.trial-uefi && ! grep -q '^reboot' /calls.trial-uefi"
+# uefi behind a base layer: the loader took the trial's request out of its record
+{ cat /mbr.conf; echo HANDOFF=uefi; echo BOOT_OFFSET=8388608; echo "DEFAULT_ROLE_MATCH=''"; } > /trial-area.conf
+run trial-area "panic=10 rdinit=/init glassine.img=$IMG" /trial-area.conf
+ok "uefi behind a base layer: a failed kernel trial restarts" "grep -q 'the kernel trial FAILED before switch_root' /kmsg.trial-area && grep -q '^reboot -f' /calls.trial-area && ! grep -q '^poweroff' /calls.trial-area"
+run trial-area-not "panic=10 rdinit=/init glassine.img=fedcba9876543210" /trial-area.conf
+ok "uefi behind a base layer: a failed start that is no trial powers off" "grep -q '^poweroff -f' /calls.trial-area-not && ! grep -q '^reboot' /calls.trial-area-not"
 rm -rf /run/glassine-root
 unset GLASSINE_INIT_SYSBLOCK GLASSINE_INIT_LIB GLASSINE_INIT_DEVDIR
 

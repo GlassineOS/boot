@@ -135,9 +135,10 @@ steps from `lib/glassine-root.sh`:
    - The deployment is picked (one try used) and assembled with its modules
      subvolume for `uname -r`. On a trial or a finishing boot, current is assembled
      instead, with no pick and no deployment try.
-   - With `HANDOFF=bootpart-test` and an empty `DEFAULT_ROLE_MATCH` (a bootloader that
-     marks neither slot), a trial that fails before `switch_root` reboots at once: the
-     trial slot was started once, so this is the old default.
+   - With an empty `DEFAULT_ROLE_MATCH` (a bootloader that marks neither slot) and
+     either `HANDOFF=bootpart-test` or `HANDOFF=uefi` with `BOOT_OFFSET` (a base layer), a
+     trial that fails before `switch_root` reboots at once: the trial was started once,
+     so this is the old default.
    - With `glassine.deploy.once=<id>`, that deployment is assembled in place of the
      pick, for this start only: no try used or given back, `state/deploy` not written
      (also not when it names the candidate). It is dropped with a message, and the
