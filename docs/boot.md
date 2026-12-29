@@ -281,7 +281,10 @@ orientation; the shell decides what it shows) and writes it as it is as the spla
 store's override (`glassine-splash-store override --picture`,
 at most 10 s), so the next start shows it while the resume runs (011 FR-024 to
 FR-028); a picture that can't be taken or written is said and changes nothing else, and
-`HIBERNATE_PICTURE=no` in `deploy.conf` turns it off. When the kernel returns (resumed, or it refused), it
+`HIBERNATE_PICTURE=no` in `deploy.conf` turns it off. `HIBERNATE_PICTURE=leave` is for a
+display that keeps its picture without power: no picture is taken, the override is
+"leave the screen" (`override --leave`), and the next start draws nothing over what the
+display shows. When the kernel returns (resumed, or it refused), it
 starts the watchdog again with its old arguments, removes the guard, switches the
 swap file off again and makes sure it carries the plain swap signature. Then it removes
 the override it wrote (also when the hibernate is cancelled). `--reboot`
