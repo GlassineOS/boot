@@ -45,7 +45,7 @@ modules appended to the start disks (the device's kernel has them built in). It 
 nothing about the device's bootloader (the one-time start is **not yet shown on hardware**),
 storage, watchdogs or restart reason.
 
-`test/qemu/armv7-loader.sh OUTDIR` (not in `make check`; about an hour, emulated) runs
+`test/qemu/armv7-loader.sh OUTDIR` (not in `make check`; an hour or more, emulated) runs
 the whole chain of a device behind a base layer
 ([boot-partition.md](boot-partition.md#a-fat-area-behind-a-base-layer)) on the same disk:
 the base layer (U-Boot), the GlassineOS loader and Alpine's armv7 kernels. It needs three

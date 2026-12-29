@@ -13,7 +13,7 @@ printf 'HANDOFF=uefi\nBOOT_PART=PARTUUID=%s-01\nBOOT_OFFSET=8388608\n' $SIG >> $
 tar -C $W/base -xf $O/base.tar
 B=$W/base
 cp /p/sbin/glassine-bootimg /p/sbin/glassine-loader-mark /p/sbin/glassine-deploy-accept /p/sbin/glassine-deploy \
-    /p/sbin/glassine-splash-store $B/usr/sbin/
+    /p/sbin/glassine-splash-store /p/sbin/glassine-reboot-clean $B/usr/sbin/
 chmod 755 $B/usr/sbin/glassine*
 cp /p/build-boot-modules.sh $B/usr/lib/glassine-bootimg/
 mkdir -p $B/usr/lib/glassine-bootimg/conf $B/etc/glassine
@@ -56,4 +56,25 @@ gr_boot() {     # test $n
 H
     } > $d/lib/glassine-boot/glassine-root.sh
     pack $d > $W/h.cpio.gz; cat $I $W/h.cpio.gz > ${U}$n@1.cpio.gz
+done
+
+# two stand-ins for the recovery image (step g): a kernel of their own start and a
+# memory image that says it is the recovery, with the command line, and restarts. The
+# random file makes them so large that an update needs the previous kernel set's room
+for n in 1 2; do
+    r=$W/rec$n; mkdir -p $r/bin $r/proc $r/dev
+    cp /bin/busybox.static $r/bin/busybox
+    cat > $r/init <<'INIT'
+#!/bin/busybox sh
+/bin/busybox mount -t devtmpfs dev /dev
+/bin/busybox mount -t proc proc /proc
+exec > /dev/console 2>&1
+/bin/busybox echo "QTEST RECOVERY $(/bin/busybox cat /proc/cmdline)"
+/bin/busybox sleep 2
+/bin/busybox reboot -f
+INIT
+    chmod 755 $r/init
+    head -c 14680064 /dev/urandom > $r/pad
+    # with the directories: pack() names files only
+    (cd $r && find . | sed -n 's|^\./||p' | cpio -o -H newc --quiet | gzip -1n) > $O/rec$n.cpio.gz
 done
