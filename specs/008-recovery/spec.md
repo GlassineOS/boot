@@ -1,7 +1,7 @@
 # Feature Specification: The GlassineOS recovery
 
 **Feature branch:** `recovery`
-**Status:** spec, for review; partly built (GlassineOS/images `docs/recovery.md`), not yet run on a device
+**Status:** spec, for review; partly built (GlassineOS/images `docs/recovery.md`). First started on a device (Note Air) on 2026-12-29, with the restart into the other system's recovery (Scenario 5); no operation used there yet
 **Builds on:** [001-deployments](../001-deployments/spec.md),
 [006-device-data-storage-access](../006-device-data-storage-access/spec.md) · **On a
 PC:** [010-uefi-deployments](../010-uefi-deployments/spec.md) · **Interfaces:**
