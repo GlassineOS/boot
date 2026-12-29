@@ -13,7 +13,7 @@ mkrec() {   # mkrec DIR KIB: an input directory, its initrd KIB KiB
 }
 recman() {  # recman DIR [DEVICE [CMDLINE]]: recovery.manifest of the files there
     printf 'format=1\nrelease=7.9.0-rec\ndevice=%s\ncmdline=%s\nkernel_sha256=%s\ninitrd_sha256=%s\ndtb_sha256=%s\n' \
-        "${2:-dev1}" "${3-quiet panic=10}" $(sha $1/vmlinuz) $(sha $1/initrd) $(sha $1/dtb) > $1/recovery.manifest
+        "${2:-dev1}" "${3-quiet panic=10}" "$(sha $1/vmlinuz)" "$(sha $1/initrd)" "$(sha $1/dtb)" > $1/recovery.manifest
 }
 mkrec $W/rec1 8000; mkrec $W/rec2 9000; mkrec $W/rec-huge 22000; mkrec $W/rec-wide 18000
 p1sha() { sync; blockdev --flushbufs $P1; sha $P1; }
@@ -42,7 +42,7 @@ ok "setup: default and previous of 12 MiB each" "take 6.1.0-p && take 6.2.0-d &&
 DEF=$(rec default) PREV=$(rec previous)
 boot $DEF
 H=$(p1sha) HK=$(sha $K)
-no_write() { [ $(p1sha) = $H ] && [ $(sha $K) = $HK ] && no_loops; }
+no_write() { [ "$(p1sha)" = $H ] && [ "$(sha $K)" = $HK ] && no_loops; }
 refused() {   # refused PATTERN DIR: install refused with PATTERN, nothing written
     ! $RB $2 >/dev/null 2>$W/err && grep -q "$1" $W/err && no_write
 }
@@ -128,6 +128,34 @@ back update
 ok "update: the record naming it doesn't read back: the old image stays named, the previous set back" "! GLASSINE_BI_AFTER_SLOT='! grep -aqx recovery=$RB2 \$1 || printf ZZZZ | dd of=\$1 bs=1 seek=30 conv=notrunc 2>/dev/null' $RB $W/rec2 >/dev/null 2>$W/err && grep -q 'could not be written' $W/err && [ \$(rec recovery) = $RA ] && finished $RA && no_loops"
 
 # no room
+# clusters a power cut left allocated with no file (here: one chain, marked in both
+# tables by hand)
+orphan() {  # orphan KIB
+    AL=$(losetup -f) && losetup -o $OFF $AL $P1 && python3 - $AL $1 <<'X'
+import os, struct, sys
+f = os.open(sys.argv[1], os.O_RDWR)
+b = os.pread(f, 512, 0)
+ss, spc, res, nfat, spf = struct.unpack_from('<H', b, 11)[0], b[13], struct.unpack_from('<H', b, 14)[0], b[16], struct.unpack_from('<H', b, 22)[0]
+fat = bytearray(os.pread(f, spf * ss, res * ss))
+todo = int(sys.argv[2]) * 1024 // (spc * ss)
+prev = 0xffff
+for i in range(len(fat) // 2 - 1, 1, -1):
+    if todo and not struct.unpack_from('<H', fat, 2 * i)[0] and i < (os.lseek(f, 0, 2) // ss - 200) // spc:
+        struct.pack_into('<H', fat, 2 * i, prev)
+        prev = i
+        todo -= 1
+for n in range(nfat):
+    os.pwrite(f, fat, (res + n * spf) * ss)
+os.fsync(f)
+X
+    _r=$?; losetup -d $AL; sync; return $_r
+}
+free1() { area 1; df -Pk $W/m | awk 'NR == 2 { print $4 }'; unarea; }
+back update
+ok "clusters lost to a cut are freed where the room is short: the update finishes" "F=\$(free1) && orphan 6000 && [ \$(free1) -lt \$((F - 5000)) ] && $RB $W/rec2 >$W/out 2>$W/err && finished $RB2 && [ \$(free1) -gt 1000 ] && area 1 && ! ls $W/m/*.REC >/dev/null 2>&1; r=\$?; unarea; [ \$r = 0 ] && no_loops"
+back update
+ok "a kernel install frees them too" "$B install 6.3.0-t --initramfs c1@1 >/dev/null 2>$W/err && $B cancel >/dev/null 2>&1 && orphan 14000 && $B install 6.3.0-t --initramfs c1@1 >/dev/null 2>$W/err && set_ok trial && rec_ok && no_loops"
+
 back update
 H=$(p1sha) HK=$(sha $K)
 ok "no room even without the previous set: refused, nothing changed" "refused 'nothing changed' $W/rec-huge"

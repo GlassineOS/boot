@@ -223,6 +223,13 @@ room removes the rest too.
 - A directory under `\glassine\recovery\` that no slot names is removed, unless the record
   names no image that checks and this one does: the loader starts such a one by itself.
 
+**Lost clusters.** A power cut while a file is written or removed can leave clusters of the FAT
+file system allocated with no file (FAT writes its table and its directories apart): some
+megabytes that the area can't spare. Where the room is short, the writers (this command, and a
+kernel writer before it takes a set out) unmount the area, run dosfstools' `fsck.fat -a` on it
+and remove the `FSCKnnnn.REC` files it makes of them. It writes nothing outside the area.
+Without `fsck.fat` on the device nothing frees them.
+
 **The request.** `reboot recovery` writes `request=recovery` to the record and restarts plainly
 (below, "The running system's requests"). On such a board the bootloader's own restart reason
 `recovery` is **not** a recovery: it starts the second boot partition once

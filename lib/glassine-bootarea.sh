@@ -175,6 +175,7 @@ gk_rec_back() {
     elif [ -n "$(man "$_bp" dtb_sha256)" ] && [ "$(gk_sha "$BI/$_bp.dtb" 2>/dev/null)" != "$(man "$_bp" dtb_sha256)" ]; then _why="its device tree on the system partition is gone or damaged"
     elif ! gp_set_check "$GK_BP" "$_bp" "$(man "$_bp" set_rec)"; then
         _bz=$(man "$_bp" dtb_size)
+        [ "$(gk_ue_free)" -ge $((($(man "$_bp" kernel_size) + $(man "$_bp" size) + ${_bz:-0}) / 1024 + 80)) ] || gk_ue_reclaim || :
         [ "$(gk_ue_free)" -ge $((($(man "$_bp" kernel_size) + $(man "$_bp" size) + ${_bz:-0}) / 1024 + 80)) ] ||
             _why="there is no room for it beside the recovery image"
     fi
@@ -214,6 +215,10 @@ gk_rec_fail() {
 gk_rec_room() {
     _mf=$(gk_ue_free)
     [ "$_mf" -lt "$RC_NEED" ] || return 0
+    if gk_ue_reclaim; then
+        _mf=$(gk_ue_free)
+        [ "$_mf" -lt "$RC_NEED" ] || return 0
+    fi
     # a removal cut between its two writes: the older slot still names a set that the
     # record in use doesn't. Finished first
     for _mk in default previous trial; do

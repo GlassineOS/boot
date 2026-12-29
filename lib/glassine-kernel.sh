@@ -725,6 +725,32 @@ gk_ue_put_set() {
 
 gk_ue_free() { df -Pk "$GK_BP" | awk 'NR == 2 { print $4 }'; }
 
+# gk_ue_reclaim: a FAT area behind a base layer, mounted: clusters that a power cut
+# left allocated with no file (FAT writes its table and its directories apart) are
+# freed: dosfstools' fsck.fat on the area unmounted makes them files (FSCKnnnn.REC at
+# the top), which are removed. They would otherwise be lost for good, in an area with
+# no room to lose. 1 = nothing done: no such area, or no fsck.fat
+gk_ue_reclaim() {
+    [ -n "${BOOT_OFFSET:-}" ] && [ -n "$GK_BPMNTD" ] || return 1
+    _fsck=$(command -v fsck.fat || command -v fsck.vfat) || return 1
+    _fdev=$(gk_ue_dev) || return 1
+    gk_ue_umount
+    [ -z "$GK_BP" ] || return 1
+    if gp_loop "$_fdev" "$BOOT_OFFSET" rw; then
+        # 1: it repaired something
+        "$_fsck" -a "$GP_LOOP" > "$TMP/glassine-bootimg.fsck.$$" 2>&1
+        _frc=$?
+        [ $_frc = 0 ] || log "the boot partition's file system was checked ($_frc): $(tail -n 3 "$TMP/glassine-bootimg.fsck.$$" | tr '\n' ' ')"
+        rm -f "$TMP/glassine-bootimg.fsck.$$"
+        sync; gp_loop_end; exec 8<&-
+        # shellcheck disable=SC2034  # read by gp_close and gp_read
+        GP_BDEV=''
+    fi
+    gk_ue_mount || die "the boot partition can't be mounted again after its file system check"
+    rm -f "${GK_BP:?}"/FSCK[0-9][0-9][0-9][0-9].REC
+    sync
+}
+
 # gk_ue_room ID NEED: room for set ID (NEED KiB) in the area (docs/boot-partition.md,
 # "Room"): first what no slot names is removed (a cut recovery update's rest too; the
 # recovery image the record names is never removed); then, only where that makes enough,
@@ -736,6 +762,7 @@ gk_ue_room() {
     gp_in_use "$GK_BP" || return 0
     { gp_sweep "$GK_BP" "$1"; gp_sweep_recovery "$GK_BP"; } | while read -r _sw; do log "removed from the boot partition: $_sw"; done
     [ "$(gk_ue_free)" -lt "$2" ] || return 0
+    ! gk_ue_reclaim || [ "$(gk_ue_free)" -lt "$2" ] || return 0
     _rd=$(gp_get "$GP_REC" default) _rt=$(gp_get "$GP_REC" trial) _rp=$(gp_get "$GP_REC" previous)
     _rg=$(gk_ue_free)
     for _rv in "$_rt" "$_rp"; do
