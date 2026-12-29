@@ -115,7 +115,7 @@ GK_SEED=${GLASSINE_BI_DEVICE_SEED:-/run/glassine/device}
 BOOT_PART=${BOOT_PART:-glassine-boot}
 GK_BOOTMODS=${GLASSINE_BI_BOOTMODS:-/usr/lib/glassine-bootimg/build-boot-modules.sh}
 GK_BP='' GK_BPMNTD=''
-GK_RAM=''
+GK_RAM='' GK_WRITES=''
 GK_STARTED=$TMP/glassine-bootimg.started
 GK_REQUESTED=$TMP/glassine-bootimg.requested    # reboot-test ran on this boot (in RAM)
 GK_RUN=${GLASSINE_BI_RUN_DIR:-$RUN_DIR}
@@ -236,7 +236,7 @@ gk_put() {
     _n=$(stat -c %s "$1") _sha=$(gk_sha "$1")
     gk_wait_dev "$2"
     gk_slot_ok "$2" || return 1
-    touch "$TMP/glassine-bootimg.writing"       # the service's stop waits for it
+    GK_WRITES=1; touch "$TMP/glassine-bootimg.writing"      # the service's stop waits for it
     for _try in 1 2; do
         gk_wait_dev "$2"
         if dd if=/dev/zero of="$2" bs=4096 count=1 conv=notrunc,fsync oflag=direct 2>/dev/null &&
@@ -257,7 +257,7 @@ gk_put() {
 # never the whole slot), in RAM (TMP) as GK_RAM; read twice, the same both
 # times. 1 (GK_RAM empty) when the slot holds no image.
 gk_ram() {
-    GK_RAM=$TMP/glassine-bootimg.ram
+    GK_RAM=$TMP/glassine-bootimg.ram.$$         # this run's own: another may run beside it (status)
     gk_read "$1" 4096 > "$GK_RAM" || { rm -f "$GK_RAM"; GK_RAM=''; return 1; }
     _sz=$(gk_hdr_size "$GK_RAM")
     if [ -n "$_sz" ] && [ "$_sz" -le "$(gk_devsize "$1")" ] && gk_read "$1" "$_sz" > "$GK_RAM" &&
@@ -1769,7 +1769,8 @@ gk_usage() {
 }
 
 gk_main() {
-    trap 'rm -f "$TMP/glassine-bootimg.ram" "$TMP/glassine-bootimg.writing"; gk_ue_umount; { [ "$HANDOFF" != uefi ] && [ "$HANDOFF" != blocklist ]; } || gp_clean' EXIT
+    # only what this run made: a read-only one can end while another writes a slot
+    trap 'rm -f "$TMP/glassine-bootimg.ram.$$"; [ -z "$GK_WRITES" ] || rm -f "$TMP/glassine-bootimg.writing"; gk_ue_umount; { [ "$HANDOFF" != uefi ] && [ "$HANDOFF" != blocklist ]; } || gp_clean' EXIT
     _cmd=${1:-}; [ $# -gt 0 ] && shift
     case "$_cmd:$#" in
     install:*) gk_install "$@" ;;
