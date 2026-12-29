@@ -1,7 +1,7 @@
 # Feature Specification: The GlassineOS loader on a device without UEFI
 
 **Feature branch:** `tolino-loader`
-**Created:** 2026-12-29 · **Status:** draft, for review; nothing built
+**Created:** 2026-12-29 · **Status:** stage 1 shown on the device from memory; nothing installed
 **Builds on:** [010-uefi-deployments](../010-uefi-deployments/spec.md) (the loader's
 decisions), [011-boot-splash](../011-boot-splash/spec.md),
 [012-device-boot-partition](../012-device-boot-partition/spec.md) (a parent bootloader),
@@ -23,9 +23,15 @@ the other devices, built for a 32-bit processor.
 - Read in the published source of the maker's bootloader: it copies the start image to the
   address the image names and jumps there. It doesn't check that it is a Linux kernel.
 - Official U-Boot (2027.01) builds for this processor with UEFI: about 420 KB.
-- **Not known:** whether U-Boot starts on this device after the maker's bootloader, whether
-  our loader builds and runs for 32-bit ARM, and how long both take. Stage 1 answers this
-  from memory, before anything is written.
+- Shown on the device on 2026-12-29, from memory: U-Boot (2026.10) starts behind the maker's
+  bootloader and reads the partition table; the loader, built for 32-bit ARM, reads its
+  record, checks the kernel set and starts it through UEFI; the installed system comes up.
+  A program that hangs is ended by the watchdog, after 60 s in the trial.
+- The memory controller is set up for 1 GiB where 512 MiB are there: the base layer takes the
+  size from the device's description.
+- The loader took 2.8 s there: 2.0 s waiting for a key, which this device doesn't have, and
+  0.7 s checking the kernel.
+- **Not known:** the start from storage instead of memory, and the whole time against today.
 - Neither official U-Boot nor barebox was found to have a driver for this e-ink controller.
 
 ## User scenarios
@@ -70,7 +76,7 @@ installed one in place.
   written. The maker's bootloader is never replaced.
 
 ### The base layer
-- **FR-004**: It provides UEFI, the storage, the clock, the watchdog and, from stage 3, the
+- **FR-004**: It provides UEFI, the storage, the time, the watchdog and, from stage 3, the
   screen. It has no network, no command prompt and no stored settings.
 - **FR-005**: It changes no voltage and writes no permanent memory of any chip.
 - **FR-006**: It is pinned to an official U-Boot release, with our changes as patches in a
@@ -81,6 +87,7 @@ installed one in place.
   previous kernel. It has no decision logic of its own for this device.
 - **FR-008**: The watchdog runs from the base layer on, through the kernel's start, until the
   system takes it over. Its time is longer than the slowest start measured.
+- **FR-008a**: No key is waited for on a device without one.
 - **FR-009**: Each kernel set carries its own hardware description (device tree).
 - **FR-010**: When neither kernel starts, the device goes to the maker's bootloader mode.
 
