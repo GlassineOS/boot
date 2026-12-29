@@ -116,6 +116,95 @@ define (the records, a kernel set, the image format) are the same in the raw for
 - Nothing else is on the partition: nothing of the person's (but the settings record
   until it is applied), no secret, no copy of the deployment state.
 
+## A FAT area behind a base layer
+
+For a device whose own bootloader starts a boot image from a numbered partition and has no
+UEFI ([specs/018](../specs/018-loader-below-uefi/spec.md)). Status: the running system's side is built and host-tested (`test/bootarea`), and the whole
+chain, with the base layer and the loader of the loader repository, runs in QEMU
+(`test/qemu/armv7-loader.sh`). Nothing of it has been written to a device.
+
+The boot partition holds two things: at its start the **base image**, a boot image in the
+maker's format with the base layer (U-Boot) as its kernel and the loader as its ramdisk; from
+byte `BOOT_OFFSET` to its end the **FAT area**, with the layout of the FAT form above. The base
+layer shows the loader the FAT area as a disk of its own, so the loader and the tools see
+nothing new. Both boot partitions of the device can hold the whole of it.
+
+- **File system:** FAT16 or FAT32, 512-byte sectors, label `GLASSINE`. (The FAT form of a PC
+  stays FAT32.)
+- **The loader** is in the base image, not in `\EFI`. The two are tried and kept together, as
+  a kernel image is in 016: written to the second partition, started once, then written to the
+  first.
+- **The ramdisk of the base image** is the loader region's content of
+  [handback.md](handback.md#the-loader-region) (header of 4096 bytes, then the loader), and in
+  the header's bytes 2048 to 4091 a text of `key=value` lines ended by a zero byte:
+  `boot_part=<n>` (the partition's number), `boot_offset=<bytes>`. The base layer refuses an
+  image whose header, CRC or keys are not valid.
+- **Writes:** the base layer passes on writes to the FAT area it shows, and to nothing else.
+- **When the loader returns** (nothing could be started), the base layer asks for the maker's
+  bootloader mode and restarts.
+
+`board.conf` of such a device: `HANDOFF=uefi`, `BOOT_PART=PARTUUID=<id>` (the first boot
+partition) and `BOOT_OFFSET=<bytes>` (a multiple of 4096, at least 1 MiB; empty: the whole
+partition, as on a PC), with `DEVICE` for its device trees. With `BOOT_OFFSET` set, the tools
+mount the area through a loop device on the partition: the loop device is set to go away with
+the mount, and the partition is locked while it is mounted. The boot partition must be on the
+disk of the system partition that `glassine.system=PARTUUID=` names; it is never a whole disk,
+never the system, data or device partition, and never written before `WRITE_MIN_SECTOR`. The
+system needs the kernel's loop and vfat drivers, and `mkfs.vfat` of dosfstools to make an area
+(busybox's makes FAT32 only, which is wrong for a small area).
+
+The word `glassine.boot=PARTUUID=<id>` in a kernel set's base command line names another
+partition than `BOOT_PART` for a start from the second one; it must be on the disk of the
+system partition. The base command line holds it at most once and in that form only. The
+tools then read and write that partition's area. On such a start they change no kernel
+(`install`, `reboot-test`, `retry`, `accept`, `rollback` are refused, a deferred install waits)
+and `glassine-hibernate` refuses, since the device's next start is from the first partition.
+
+**The device tree of a set.** A set may hold a third file, `dtb`, with two keys in `set.rec`
+after `initrd_size`: `dtb_sha256` and `dtb_size`. The loader checks it like the other two files
+and hands it to the kernel as the EFI configuration table `EFI_DTB_TABLE_GUID`, in place of the
+firmware's. Both keys or neither; a set without them starts as before, byte for byte. The dtb's
+sha256 takes part in the set's id only when there is one: a fourth line in what is hashed.
+A `dtb` is at most 1 MiB (1048576 bytes): the loader takes no larger one, and `install` and
+`bootarea make` refuse it.
+`glassine-bootimg install <release> --dtb <device>@<id>` takes the tree from `boot/dtb/`;
+without `--dtb` it takes the current set's. A board without `DEVICE` refuses `--dtb`. The tree
+is kept with the image record as `state/bootimg/<id>.dtb`, so the set can be written again.
+
+**The kernel.** On a board with `DEVICE`, a release whose record says `image=zImage` is taken
+too when the zImage is an EFI stub (it starts `MZ`); the set's file is still `vmlinuz`.
+
+**No keyboard.** The loader record's key `key_wait=0` (absent or anything else: as before) means
+that no key is waited for and no key line is shown. Written by whoever makes the record; every
+writer keeps it.
+
+**Room.** Two sets fit, not three. Before a set is written that doesn't fit, what no slot names
+is removed. If it still doesn't fit, the trial set (when it isn't the one being written) and
+then the previous set are taken out of the record (written twice, as "Before files are
+removed" says) and their files removed, but only when that makes enough room: else they stay
+and the reason is said. The default set is never touched. A cut between these steps leaves
+files no slot names, which the next writer removes.
+
+**Making the area.** Two commands of `glassine-bootimg`, both refused on a board without
+`BOOT_OFFSET`:
+
+- `bootarea make DEV|PARTUUID=<id> --set REL --dtb DEVICE@ID [--initramfs C@ID] [--key K=V]...`
+  makes a FAT16 file system (FAT32 from 512 MiB) labelled `GLASSINE` in the area, writes the set
+  of REL with the current image's initramfs (or `--initramfs`) and both slots of the loader
+  record (`seq=1`, the set as `default`, any `--key`), and reads everything back, again after a
+  remount. The set is written first, the slots last. For another partition than `BOOT_PART`
+  the set's base command line gets `glassine.boot=` for it. An area that holds a loader record
+  is left alone without `--force`. `state/kernel` isn't changed: the first healthy start of the
+  set records it (`glassine-bootimg promote`), which replaces the record of an image packed
+  for the board's old hand-off; until then there is no previous kernel.
+- `bootarea base DEV|PARTUUID=<id> IMAGE` writes the base image at the partition's start: an
+  Android boot image (header version 0) that ends below `BOOT_OFFSET`, its first 4096 bytes
+  written last, read back. The area isn't touched.
+
+Both write the default slot (`BOOT_PART`, `DEFAULT_DEV`, or the partition this start came from)
+only with `--default-slot`. An old boot image in that slot that is longer than `BOOT_OFFSET`
+can't start once `make` has run and until `base` has.
+
 ## Records
 
 The records on the boot partition are text: `key=value`, one per line, each line ended
@@ -209,7 +298,7 @@ write; the loader runs when no system does.
 | `request` | empty, `trial`, `recovery`, `menu` or `other:<name>` | set by `glassine-bootimg reboot-test` (`trial`), by `reboot recovery` (`recovery`) and, on a machine whose loader shows the start menu under a parent, by the running system's "reboot to the start menu" (`reboot menu`, `menu`; [handback.md](handback.md#the-start-menu)); both through `glassine-loader-mark request` (below); cleared by the loader before it acts on it; cleared by the running system when it finds one the loader left (a loader that can't write). A PC's loader takes no `menu` request (its list opens with a key at power-on). `other:<name>` (`other:android`): the parent's other system once, written by `reboot other:android` (`glassine-reboot-clean`); the loader clears it and answers `boot=other:<name>` when the record's `other` is that name and the parent announced it, else clears it and goes by the count ([handback.md](handback.md#the-other-system)) |
 | `unmarked` | the count of starts not marked healthy, decimal | the loader (one more, before it starts the default or the previous set); the boot-success step (`0`: the healthy mark); the shutdown step (one less, 010 FR-012); the recovery (`0`, 010 FR-014) |
 | `started` | id of the set the loader started last | the loader, in the same write as the count or the cleared request |
-| `started_why` | why: `default`, `limit` (the previous set, because the count reached the limit), `choice` (the previous kernel set, picked in the list), `request` (a trial) | the loader, with `started` |
+| `started_why` | why: `default`, `limit` (the previous set, because the count reached the limit or the set the loader tried first failed its check), `choice` (the previous kernel set, picked in the list), `request` (a trial) | the loader, with `started` |
 | `deploys` | the number of entries in the deployment list, `0` to `32` | `glassine-deploy publish` (through `glassine-loader-mark deploys`), in the running system and in the recovery; the installer (`0`) |
 | `deploy1` … `deploy<n>` | `<deployment id> <state> <label>`, separated by single spaces: the state `previous`, `candidate`, `failed` or `kept` (never the current or a staged one, never one whose base is gone), in that order, the kept ones by id; the label: the base's version as `glassine-deploy list` reports it (`version`), no label when it is unknown, never the base id; where labels would read the same, each of those also carries the deployment's created time (UTC) after a space, `HH:MM`, or `HH:MM:SS` where the minute matches too; at most 41 printable ASCII characters, within the 64 the loader takes | with `deploys` |
 
@@ -230,7 +319,8 @@ write; the loader runs when no system does.
   `state/kernel` (so `retry` can give it a trial again), cancels a kernel candidate and
   leaves the notice for the next login. It acts only when the record's `started` is
   this boot's set, `started_why` is `limit`, and `state/kernel`'s `previous_img` is that
-  set and its `current_img` the record's `default`.
+  set and its `current_img` the record's `default`. This also follows a default set that
+  failed its check: the damaged set becomes `previous`, until the next accept replaces it.
   A start of the recovery is not counted and writes nothing, apart from clearing a
   `request=recovery`.
 - **A deployment picked in the list** leaves no mark in the record (010 FR-042): the
@@ -388,7 +478,8 @@ The file names are fixed, so the record names no paths.
 
 ### The id
 
-The id of a set is the first 16 hex digits of the sha256 of these three lines, each
+The id of a set is the first 16 hex digits of the sha256 of these three lines (four for a
+set with a device tree, see "A FAT area behind a base layer"), each
 ended by a newline: `kernel_sha256`'s value, `initrd_sha256`'s value (an empty line
 where there is no `initrd`), and the base command line. It is the value of
 `glassine.img=` on the set's command line and the id of its image record. A set's

@@ -51,8 +51,8 @@ mkdir -p $W/c2; printf '#!/bin/none\n' > $W/c2/init; chmod 755 $W/c2/init
 (cd $W/c2 && echo init | cpio -o -H newc --quiet | gzip -9n) > $O/c2.cpio.gz
 mkdir -p $W/c3/lib/glassine-boot
 { cat /p/lib/glassine-root.sh; echo 'gr_boot() { return 1; }'; } > $W/c3/lib/glassine-boot/glassine-root.sh
-(cd $W/c3 && find lib -type f | cpio -o -H newc --quiet | gzip -9n) > $W/c3.cpio.gz
-cat $O/c1.cpio.gz $W/c3.cpio.gz > $O/c3.cpio.gz
+(cd $W/c3 && find lib -type f | cpio -o -H newc --quiet | gzip -9n) > $O/c3-add.cpio.gz
+cat $O/c1.cpio.gz $O/c3-add.cpio.gz > $O/c3.cpio.gz
 
 # the base: this Alpine (busybox, python3), the tools where a device has them, and
 # the check script as /sbin/init

@@ -55,6 +55,10 @@ RAMDISK_MAX=
 # the boot partition, the partition named BOOT_PART (default glassine-boot) on
 # the disk of the system partition this boot names by glassine.system=PARTUUID=;
 # the set's base command line is CMDLINE; empty: kernel updates are paused.
+# A device without UEFI whose FAT area is behind a base layer
+# (docs/boot-partition.md): uefi, BOOT_PART=PARTUUID=<id> and BOOT_OFFSET, the byte
+# where the area starts in that partition (a multiple of 4096, at least 1 MiB; empty:
+# the whole partition is the boot partition).
 # This board's TEST_DEV is its recovery partition, so it stays empty.
 HANDOFF=
 # Where the loader record is (docs/boot-partition.md, "The running system's writer";

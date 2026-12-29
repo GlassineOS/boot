@@ -38,6 +38,7 @@ gp_hook() {     # gp_hook VAR FILE
 # gp_read FILE N: the first N bytes of FILE, read with O_DIRECT (the disk's bytes,
 # not the page cache's); a plain read where the file system can't do O_DIRECT
 gp_read() {
+    [ -z "${GP_BDEV:-}" ] || { sync; blockdev --flushbufs "$GP_BDEV" 2>/dev/null; }
     if dd if="$1" of=/dev/null bs=4096 count=1 iflag=direct 2>/dev/null; then
         dd if="$1" bs=4096 count=$((($2 + 4095) / 4096)) iflag=direct 2>/dev/null | head -c "$2"
     else
@@ -264,20 +265,34 @@ gp_board_cmdline() {
 gp_base_ok() {
     case $1 in *[[:cntrl:]]*) echo "the base command line holds a control character" >&2; return 1 ;; esac
     case $1 in " "*|*" "|*"  "*) echo "the base command line '$1' isn't words separated by single spaces" >&2; return 1 ;; esac
+    _gp_bt=0
     for _gp_bw in $1; do
+        case $_gp_bw in glassine.boot=*)
+            # names the partition of a start from the second boot partition (docs/boot-partition.md,
+            # "A FAT area behind a base layer")
+            _gp_bt=$((_gp_bt + 1))
+            case $_gp_bw in glassine.boot=PARTUUID=*) ;; *) _gp_bt=2 ;; esac
+            gp_id_ok "$(echo "${_gp_bw#glassine.boot=PARTUUID=}" | tr A-F a-f)" || _gp_bt=2
+            [ $_gp_bt -le 1 ] || { echo "the base command line's glassine.boot= is not one PARTUUID=<id>" >&2; return 1; }
+            ;;
+        esac
         case $_gp_bw in glassine.system=*|glassine.userdata=*|glassine.img=*|glassine.deploy.once=*)
             echo "the base command line holds ${_gp_bw%%=*}=, which is added to a kernel set, never given" >&2; return 1 ;;
         esac
     done
 }
 
-# gp_set_id KERNEL_SHA INITRD_SHA BASE: a set's id
-gp_set_id() { printf '%s\n%s\n%s\n' "$1" "$2" "$3" | sha256sum | cut -c1-16; }
+# gp_set_id KERNEL_SHA INITRD_SHA BASE [DTB_SHA]: a set's id (the dtb's sum, when
+# there is one, is a fourth line)
+gp_set_id() { { printf '%s\n%s\n%s\n' "$1" "$2" "$3"; [ -z "${4:-}" ] || printf '%s\n' "$4"; } | sha256sum | cut -c1-16; }
 
-# gp_set_rec OUT ID RELEASE KSHA KSIZE ISHA ISIZE CMDLINE INITRAMFS: set.rec
+# gp_set_rec OUT ID RELEASE KSHA KSIZE ISHA ISIZE CMDLINE INITRAMFS [DTB_SHA DTB_SIZE]: set.rec
 gp_set_rec() {
-    printf 'format=1\nid=%s\nrelease=%s\nkernel_sha256=%s\nkernel_size=%s\ninitrd_sha256=%s\ninitrd_size=%s\ncmdline=%s\ninitramfs=%s\n' \
-        "$2" "$3" "$4" "$5" "$6" "$7" "$8" "$9" > "$1.body" || return 1
+    {
+        printf 'format=1\nid=%s\nrelease=%s\nkernel_sha256=%s\nkernel_size=%s\ninitrd_sha256=%s\ninitrd_size=%s\n' "$2" "$3" "$4" "$5" "$6" "$7"
+        [ -z "${10:-}" ] || printf 'dtb_sha256=%s\ndtb_size=%s\n' "${10}" "${11}"
+        printf 'cmdline=%s\ninitramfs=%s\n' "$8" "$9"
+    } > "$1.body" || return 1
     { cat "$1.body"; echo "check=$(gp_sha "$1.body")"; } > "$1"
     rm -f "$1.body"
 }
@@ -341,12 +356,20 @@ gp_set_check() {
     gp_rec_ok "$_gp_cr" || { rm -f "$_gp_cr"; GP_WHY="set $2: set.rec is not a valid record"; return 1; }
     _gp_ci=$(gp_get "$_gp_cr" id) _gp_cks=$(gp_get "$_gp_cr" kernel_sha256) _gp_ckz=$(gp_get "$_gp_cr" kernel_size)
     _gp_cis=$(gp_get "$_gp_cr" initrd_sha256) _gp_ciz=$(gp_get "$_gp_cr" initrd_size) _gp_cc=$(gp_get "$_gp_cr" cmdline)
+    _gp_cds=$(gp_get "$_gp_cr" dtb_sha256) _gp_cdz=$(gp_get "$_gp_cr" dtb_size)
     rm -f "$_gp_cr"
     [ "$_gp_ci" = "$2" ] && echo "$_gp_ci" | grep -qx '[0-9a-f]\{16\}' || { GP_WHY="set $2: its id is not its directory's"; return 1; }
     echo "$_gp_cks" | grep -qx '[0-9a-f]\{64\}' && echo "$_gp_cis" | grep -qx '[0-9a-f]\{64\}' &&
         echo "$_gp_ckz" | grep -qx '[0-9]\+' && echo "$_gp_ciz" | grep -qx '[0-9]\+' || { GP_WHY="set $2: its record's sums or sizes are not well formed"; return 1; }
     gp_cmdline_ok "$_gp_cc" "$2" || return 1
-    for _gp_cf in "vmlinuz $_gp_ckz $_gp_cks" "initrd $_gp_ciz $_gp_cis"; do
+    # a set's device tree: both keys or neither
+    _gp_cdt=''
+    if [ -n "$_gp_cds$_gp_cdz" ]; then
+        echo "$_gp_cds" | grep -qx '[0-9a-f]\{64\}' && echo "$_gp_cdz" | grep -qx '[0-9]\+' ||
+            { GP_WHY="set $2: its record's dtb_sha256 and dtb_size are not both there and well formed"; return 1; }
+        _gp_cdt="dtb $_gp_cdz $_gp_cds"
+    fi
+    for _gp_cf in "vmlinuz $_gp_ckz $_gp_cks" "initrd $_gp_ciz $_gp_cis" ${_gp_cdt:+"$_gp_cdt"}; do
         set -- $_gp_cf
         [ -r "$_gp_cd/$1" ] && [ "$(wc -c < "$_gp_cd/$1")" = "$2" ] || { GP_WHY="set $_gp_ci: $1 is missing or not $2 bytes"; return 1; }
         [ "$(gp_read "$_gp_cd/$1" "$2" | sha256sum | cut -d' ' -f1)" = "$3" ] || { GP_WHY="set $_gp_ci: $1 doesn't match its sum"; return 1; }
@@ -455,10 +478,66 @@ gp_open() {
     fi
     if [ -n "${GLASSINE_BI_BOOTPART_DIR:-}" ]; then GP_DIR=$GLASSINE_BI_BOOTPART_DIR; return 0; fi
     _gp_od=$(gp_boot_dev "$2" "$3") || { GP_WHY="the boot partition: $_gp_od"; return 1; }
+    # a partition named by identity, or a FAT area inside it: never written below
+    # board.conf WRITE_MIN_SECTOR
+    case $3:${BOOT_OFFSET:-} in PARTUUID=*|*:?*) [ "${5:-rw}" = ro ] || gp_write_ok "$_gp_od" "${WRITE_MIN_SECTOR:-}" || return 1 ;; esac
     mkdir -p "$4" || { GP_WHY="cannot create $4"; return 1; }
     ! mountpoint -q "$4" || { GP_WHY="$4 is mounted already: another writer?"; return 1; }
-    mount -t vfat -o "${5:-rw},noatime" "$_gp_od" "$4" || { GP_WHY="cannot mount the boot partition $_gp_od"; return 1; }
+    if [ -n "${BOOT_OFFSET:-}" ]; then
+        gp_loop "$_gp_od" "$BOOT_OFFSET" "${5:-rw}" || return 1
+        gp_loop_mount "$4" "${5:-rw}" || return 1
+    else
+        mount -t vfat -o "${5:-rw},noatime" "$_gp_od" "$4" || { GP_WHY="cannot mount the boot partition $_gp_od"; return 1; }
+    fi
     GP_DIR=$4 GP_MNTD=1
+}
+
+# --- the FAT area behind a base layer (BOOT_OFFSET) ------------------------------
+# gp_offset_ok DEV OFFSET: OFFSET is a multiple of 4096, at least 1 MiB, inside DEV
+gp_offset_ok() {
+    case $2 in ''|0*|*[!0-9]*) GP_WHY="BOOT_OFFSET=$2 is not a number of bytes"; return 1 ;; esac
+    [ ${#2} -le 15 ] && [ $(($2 % 4096)) = 0 ] && [ "$2" -ge 1048576 ] || { GP_WHY="BOOT_OFFSET=$2 is not a multiple of 4096 of at least 1 MiB"; return 1; }
+    _gp_os=$(blockdev --getsize64 "$1" 2>/dev/null || stat -c %s "$1" 2>/dev/null)
+    case $_gp_os in ''|*[!0-9]*) GP_WHY="the size of $1 can't be read"; return 1 ;; esac
+    [ "$2" -lt "$_gp_os" ] || { GP_WHY="BOOT_OFFSET=$2 is not inside $1 ($_gp_os bytes)"; return 1; }
+}
+
+# gp_loop DEV OFFSET [ro]: a loop device (GP_LOOP) on DEV from OFFSET on, DEV locked
+# (fd 8, so two writers never mount the area through two loop devices). 1 = none (GP_WHY).
+gp_loop() {
+    gp_offset_ok "$1" "$2" || return 1
+    exec 8<"$1" || { GP_WHY="cannot open the boot partition $1"; return 1; }
+    _gp_ln=0
+    until flock -n 8; do
+        [ $_gp_ln -lt 10 ] || { exec 8<&-; GP_WHY="the boot partition $1 is locked by another writer"; return 1; }
+        sleep 1; _gp_ln=$((_gp_ln + 1))
+    done
+    _gp_lr=''; [ "${3:-}" != ro ] || _gp_lr=-r
+    for _gp_ln in 1 2 3 4 5; do
+        GP_LOOP=$(losetup -f) || break
+        # shellcheck disable=SC2086  # -r or nothing
+        if losetup $_gp_lr -o "$2" "$GP_LOOP" "$1" 2>/dev/null; then GP_BDEV=$1; return 0; fi
+    done
+    exec 8<&-
+    GP_LOOP=''; GP_WHY="no loop device for the boot partition $1"
+    return 1
+}
+
+# gp_loop_end: the loop device detached (mounted: when it is unmounted), the lock released
+gp_loop_end() {
+    [ -z "${GP_LOOP:-}" ] || losetup -d "$GP_LOOP" 2>/dev/null
+    GP_LOOP=''
+}
+
+# gp_loop_mount MNT [ro]: GP_LOOP mounted vfat at MNT and at once set to go away with
+# the mount (so nothing, not even a killed process, leaves it attached after umount)
+gp_loop_mount() {
+    if ! mount -t vfat -o "${2:-rw},noatime" "$GP_LOOP" "$1"; then
+        GP_WHY="cannot mount the FAT area of $GP_BDEV"
+        gp_loop_end; GP_BDEV=''; exec 8<&-
+        return 1
+    fi
+    gp_loop_end
 }
 
 # gp_close: what gp_open mounted, synced and unmounted. 1 = not unmounted (GP_WHY)
@@ -468,10 +547,11 @@ gp_close() {
         exec 8<&-
         return 0
     fi
-    [ -n "${GP_MNTD:-}" ] || return 0
+    [ -n "${GP_MNTD:-}" ] || { gp_loop_end; return 0; }
     sync
     umount "$GP_DIR" || { GP_WHY="cannot unmount the boot partition at $GP_DIR"; return 1; }
     GP_DIR='' GP_MNTD=''
+    [ -z "${GP_BDEV:-}" ] || { sync; GP_BDEV=''; exec 8<&-; }
 }
 
 # gp_restart_word KIND CMDLINE BOOT_PART MNT: what the loader record says about the
@@ -642,7 +722,7 @@ gp_conf_dev() {
 # (/sys/class/block), GLASSINE_BI_DEVDIR (/dev).
 gp_boot_dev() {
     [ -z "${GLASSINE_BI_BOOTPART_DEV:-}" ] || { echo "$GLASSINE_BI_BOOTPART_DEV"; return 0; }
-    case $2 in PARTUUID=*) echo "BOOT_PART=$2: the boot partition is found by its GPT name only, not by an identity"; return 1 ;; esac
+    case $2 in PARTUUID=*) gp_boot_id "$1" "${2#PARTUUID=}"; return ;; esac
     _gp_su=$(gp_cmdpart glassine.system "$1") || { echo "this boot's command line names no system partition (glassine.system=PARTUUID=)"; return 1; }
     gp_uuid_dev "$_gp_su" || { echo "the system partition: $GP_WHY"; return 1; }
     _gp_sd=$(cd -P "$GP_PDIR/.." && pwd -P) || { echo "the system partition $_gp_su has no disk"; return 1; }
@@ -653,6 +733,41 @@ gp_boot_dev() {
     done
     [ $_gp_bn = 1 ] || { echo "$_gp_bn partitions named $2 on the system partition's disk"; return 1; }
     echo "$_gp_bd"
+}
+
+# gp_boot_id CMDLINE ID: the boot partition of a board whose BOOT_PART is an identity
+# (a device with an MBR disk): the partition ID, or the one the command line's
+# glassine.boot=PARTUUID= names (a start from the second boot partition), on the disk
+# of the system partition glassine.system= names, and neither that partition nor the
+# data partition. 1 = not (the reason printed).
+gp_boot_id() {
+    _gp_ii=$(printf '%s' "$2" | tr A-F a-f)
+    _gp_iw=$(gp_cmdkey glassine.boot "$1"); _gp_ir=$?
+    case $_gp_ir in
+    0) case $_gp_iw in PARTUUID=*) _gp_ii=$(printf '%s' "${_gp_iw#PARTUUID=}" | tr A-F a-f) ;;
+       *) echo "glassine.boot=$_gp_iw is not PARTUUID=<id>"; return 1 ;; esac ;;
+    2) echo "glassine.boot= is given more than once on this boot's command line"; return 1 ;;
+    esac
+    gp_id_ok "$_gp_ii" || { echo "PARTUUID=$_gp_ii is not a whole partition identity"; return 1; }
+    _gp_is=$(gp_cmdpart glassine.system "$1") || { echo "this boot's command line names no system partition (glassine.system=PARTUUID=)"; return 1; }
+    for _gp_io in "PARTUUID=$_gp_is" "PARTUUID=$(gp_cmdpart glassine.userdata "$1")" "${ROOT_PART:-}" "${USERDATA_PART:-}" "${DEVICE_PART:-}"; do
+        [ "$(printf '%s' "$_gp_io" | tr A-Z a-z)" != "partuuid=$_gp_ii" ] ||
+            { echo "PARTUUID=$_gp_ii is the system, data or device partition, not a boot partition"; return 1; }
+    done
+    gp_uuid_dev "$_gp_is" || { echo "the system partition: $GP_WHY"; return 1; }
+    _gp_id=$(cd -P "$GP_PDIR/.." && pwd -P) || { echo "the system partition has no disk"; return 1; }
+    gp_uuid_dev "$_gp_ii" || { echo "$GP_WHY"; return 1; }
+    [ "$(cd -P "$GP_PDIR/.." && pwd -P)" = "$_gp_id" ] || { echo "PARTUUID=$_gp_ii is not on the system partition's disk"; return 1; }
+    echo "$GP_DEV"
+}
+
+# gp_second CMDLINE BOOTPART: this start came from another boot partition than
+# BOOTPART, an identity (glassine.boot=)
+gp_second() {
+    case $2 in PARTUUID=*) ;; *) return 1 ;; esac
+    _gp_2=$(gp_cmdkey glassine.boot "$1")
+    case $? in 1) return 1 ;; 2) return 0 ;; esac
+    [ "$(printf '%s' "$_gp_2" | tr A-F a-f)" != "$(printf '%s' "$2" | tr A-F a-f)" ]
 }
 
 # gp_le DEV OFFSET N, gp_mbr_uuid DEV PARTN DIR LBSIZE, gp_part_uuid DIR: as the

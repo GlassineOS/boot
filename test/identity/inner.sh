@@ -69,7 +69,16 @@ echo quiet > $W/cmdline
 ok "glassine-deploy: an identity no partition has: refused before anything, said" "! GLASSINE_DEPLOY_CONF=$W/deploy.conf GLASSINE_DEPLOY_CMDLINE=$W/cmdline GLASSINE_DEPLOY_LIB=/p/lib/glassine-state.sh sh /p/sbin/glassine-deploy rollback 2>$W/err && grep -q 'no partition carries PARTUUID=$SIG-09' $W/err"
 
 # --- the boot partition is found by name only -------------------------------------
-ok "BOOT_PART=PARTUUID=: refused with the reason (raw and FAT form)" "gp_raw_dev $W/cmdline PARTUUID=$SIG-01 | grep -q 'by its GPT name only' && gp_boot_dev $W/cmdline PARTUUID=$SIG-01 | grep -q 'by its GPT name only'"
+ok "BOOT_PART=PARTUUID=: refused with the reason in the raw form" "gp_raw_dev $W/cmdline PARTUUID=$SIG-01 | grep -q 'by its GPT name only'"
+# the FAT form (a FAT area behind a base layer, test/bootarea): an identity, on the system partition's disk
+echo "glassine.system=PARTUUID=$SIG-03 glassine.userdata=PARTUUID=$SIG-04" > $W/cmdline
+layout 1
+ok "BOOT_PART=PARTUUID=, FAT form: the partition" "[ \"\$(gp_boot_dev $W/cmdline PARTUUID=$SIG-01)\" = $W/dev/mmcblk0p1 ]"
+ok "the system, data or device partition as the boot partition: refused" "gp_boot_dev $W/cmdline PARTUUID=$SIG-03 | grep -q 'not a boot partition' && gp_boot_dev $W/cmdline PARTUUID=$SIG-04 | grep -q 'not a boot partition' && DEVICE_PART=PARTUUID=$SIG-02 gp_boot_dev $W/cmdline PARTUUID=$SIG-02 | grep -q 'not a boot partition'"
+echo "glassine.system=PARTUUID=$SIG-03 glassine.boot=PARTUUID=$SIG-02" > $W/cmdline
+ok "glassine.boot= names the boot partition of this start" "[ \"\$(gp_boot_dev $W/cmdline PARTUUID=$SIG-01)\" = $W/dev/mmcblk0p2 ] && gp_second $W/cmdline PARTUUID=$SIG-01 && ! gp_second $W/cmdline PARTUUID=$SIG-02"
+echo "glassine.system=PARTUUID=$SIG-03 glassine.boot=$SIG-02" > $W/cmdline
+ok "glassine.boot= in another form, or given twice: refused" "gp_boot_dev $W/cmdline PARTUUID=$SIG-01 | grep -q 'is not PARTUUID' && echo 'glassine.boot=a glassine.boot=b' > $W/cmdline && gp_boot_dev $W/cmdline PARTUUID=$SIG-01 | grep -q 'more than once'"
 
 # --- DEVICE_PART ------------------------------------------------------------------
 ok "device data: DEVICE_PART=PARTUUID= found" "[ \"\$(GD_SYS_BLOCK=$W/sys gd_part_dev PARTUUID=$SIG-02)\" = /dev/mmcblk0p2 ]"

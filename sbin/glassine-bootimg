@@ -47,10 +47,17 @@
 #                                   the same, on a healthy start the loader made on the
 #                                   previous set for its limit (uefi, 010 FR-013)
 #   glassine-bootimg promote        finish a cut write, the verdict, a deferred install (glassine-bootimg-promote)
+#   glassine-bootimg bootarea make DEV|PARTUUID=ID --set REL --dtb DEVICE@ID
+#                   [--initramfs COMMIT12@ID] [--key K=V]... [--force] [--default-slot]
+#                                   a board with BOOT_OFFSET: the FAT area of that partition made
+#                                   anew, with the set of REL and the first loader record
+#   glassine-bootimg bootarea base DEV|PARTUUID=ID IMAGE [--default-slot]
+#                                   the base image written at the partition's start
 set -u
 ST=${GLASSINE_BI_STATE:-/var/lib/glassine-bootimg}
 BOARD=${GLASSINE_BI_BOARD:-/etc/glassine-bootimg/board.conf}
-TEST_DEV='' DEFAULT_DEV='' DEFAULT_ROLE_MATCH='' TEST_REBOOT_REASON=recovery
+# shellcheck disable=SC2034  # BOOT_OFFSET: read by the libraries
+TEST_DEV='' DEFAULT_DEV='' DEFAULT_ROLE_MATCH='' TEST_REBOOT_REASON=recovery BOOT_OFFSET=''
 # shellcheck source=/dev/null
 [ -r "$BOARD" ] && . "$BOARD"
 TESTDEV=${GLASSINE_BI_TEST_DEV:-$TEST_DEV}

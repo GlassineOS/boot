@@ -50,6 +50,7 @@ install: glassine-reboot glassine-slot glassine-layer
 	install -Dm644 lib/glassine-accounts.sh $(DESTDIR)$(PREFIX)/lib/glassine-boot/glassine-accounts.sh
 	install -Dm644 lib/glassine-kernel.sh $(DESTDIR)$(PREFIX)/lib/glassine-boot/glassine-kernel.sh
 	install -Dm644 lib/glassine-bootpart.sh $(DESTDIR)$(PREFIX)/lib/glassine-boot/glassine-bootpart.sh
+	install -Dm644 lib/glassine-bootarea.sh $(DESTDIR)$(PREFIX)/lib/glassine-boot/glassine-bootarea.sh
 	install -Dm755 build-boot-modules.sh $(DESTDIR)$(PREFIX)/lib/glassine-bootimg/build-boot-modules.sh
 	install -Dm644 conf/boot-modules $(DESTDIR)$(PREFIX)/lib/glassine-bootimg/conf/boot-modules
 	install -Dm644 lib/glassine-device.sh $(DESTDIR)$(PREFIX)/lib/glassine-boot/glassine-device.sh
@@ -86,6 +87,7 @@ check:
 	sh test/slot/test.sh
 	sh test/blocklist/test.sh
 	sh test/bootpart/test.sh
+	sh test/bootarea/test.sh
 	sh test/bootraw/test.sh
 	sh test/features/test.sh
 	sh test/seed/test.sh

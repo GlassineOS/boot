@@ -22,7 +22,8 @@ image):
 | `USERDATA_PREFIX` | `media/glassine` | the directory on userdata, the same value as deploy.conf's |
 | `HANDOFF` | empty | how a new kernel reaches the bootloader in the deployments layout: `bootpart-test`, `blocklist` (no board sets it yet: [blocklist.md](blocklist.md#board-keys)), `uefi` (a PC: [boot-partition.md](boot-partition.md)), empty = kernel updates paused ([kernel-artifacts.md](kernel-artifacts.md)) |
 | `BOOT_FORM` | empty | where the loader record is: empty, the FAT boot partition with `HANDOFF=uefi` and none otherwise; `raw`, the raw boot partition of a machine whose parent bootloader starts the loader ([boot-partition.md](boot-partition.md#the-running-systems-writer), specs/012); never with `HANDOFF=uefi` |
-| `BOOT_PART` | `glassine-boot` | the GPT name of the boot partition |
+| `BOOT_PART` | `glassine-boot` | the GPT name of the boot partition; with `HANDOFF=uefi` also `PARTUUID=<id>` (an MBR disk, [boot-partition.md](boot-partition.md#a-fat-area-behind-a-base-layer)) |
+| `BOOT_OFFSET` | empty | where the FAT area starts in the boot partition, bytes; empty: the whole partition |
 | `BLOCKLIST_RECORD_PART`, `BLOCKLIST_ABL_PART`, `BLOCKLIST_ABL_SHA256` | — | the `blocklist` hand-off, which also needs `BOOT_FORM=raw` ([blocklist.md](blocklist.md#board-keys)) |
 | `DEVICE` | — | the device name of the board's device trees (`<device>@<id>`), for `glassine-bootimg install` |
 | `DEVMODE_ADDR`, `DEVMODE_NETMASK`, `DEVMODE_DHCP_START`, `DEVMODE_DHCP_END`, `USB_VENDOR`, `USB_PRODUCT`, `USB_MANUFACTURER` | — | developer mode (`glassine.devmode=usb` only): the USB network's address and developer range, in the initramfs (telnet, HTTP) and in the booted system (`glassine-devmode`: SSH with the developer folder's keys; README, "Developer mode") |
@@ -42,7 +43,7 @@ writes it. It is read from the uevent's `PARTUUID=`, else from the disk's own ta
 must name exactly one partition. Whoever writes the MBR picks the signature: a fixed one
 makes the identities the same on every unit, so they can stand in board.conf.
 
-`BOOT_PART` and the `blocklist` hand-off's partitions are found by GPT name only, and
+`BOOT_PART` of the raw form and the `blocklist` hand-off's partitions are found by GPT name only, and
 `glassine-slot` works on GPT A/B slots: they don't serve such a device.
 
 The booted system reads the same keys from `/etc/glassine-bootimg/board.conf`, which the
@@ -61,6 +62,7 @@ refused (no partition taken, no request).
 | `glassine.img=<id>` | the image this boot runs, 16 hex digits: the id of its image record ([kernel-artifacts.md](kernel-artifacts.md#kernel-records-trials-and-hand-off)) |
 | `glassine.system=PARTUUID=<uuid>` | the system partition (deployments layout), by its partition identity (the GPT GUID, or the MBR form of "Partitions by identity"), lower case (compared in lower case). When given, it is used in place of `ROOT_PART`, and a partition of that name with another identity is never taken: a value that isn't `PARTUUID=` and a whole identity, or an identity no partition has, finds no partition, and so does one that two partitions carry (a cloned disk). The initramfs reads a partition's identity from the kernel's uevent (`PARTUUID=`, where the kernel gives it; Linux 6.12 doesn't), else from the disk's primary GPT entry of that partition's number, taken only when the entry's first block is the partition's start. It waits as long as for a name (15 s) |
 | `glassine.userdata=PARTUUID=<uuid>` | userdata, the same way, in place of `USERDATA_PART` |
+| `glassine.boot=PARTUUID=<id>` | part of a kernel set's base command line: this start came from that boot partition, not from `BOOT_PART` ([boot-partition.md](boot-partition.md#a-fat-area-behind-a-base-layer)) |
 | `glassine.deploy.once=<deployment id>` | the one-shot deployment request ([010](../specs/010-uefi-deployments/spec.md) FR-042 to FR-047): start this deployment for this boot only, in place of the pick, with no state written. Only the boot chain adds it, for one start; it is never part of a stored command line. What the initramfs does with it is in "Deployments layout", step 3 |
 
 In the plain layout these keys are not read: `ROOT_PART` is found by its board value.
@@ -133,9 +135,10 @@ steps from `lib/glassine-root.sh`:
    - The deployment is picked (one try used) and assembled with its modules
      subvolume for `uname -r`. On a trial or a finishing boot, current is assembled
      instead, with no pick and no deployment try.
-   - With `HANDOFF=bootpart-test` and an empty `DEFAULT_ROLE_MATCH` (a bootloader that
-     marks neither slot), a trial that fails before `switch_root` reboots at once: the
-     trial slot was started once, so this is the old default.
+   - With an empty `DEFAULT_ROLE_MATCH` (a bootloader that marks neither slot) and
+     either `HANDOFF=bootpart-test` or `HANDOFF=uefi` with `BOOT_OFFSET` (a base layer), a
+     trial that fails before `switch_root` reboots at once: the trial was started once,
+     so this is the old default.
    - With `glassine.deploy.once=<id>`, that deployment is assembled in place of the
      pick, for this start only: no try used or given back, `state/deploy` not written
      (also not when it names the candidate). It is dropped with a message, and the

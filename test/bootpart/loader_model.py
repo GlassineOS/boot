@@ -147,7 +147,14 @@ def setrec_ok(d, ident, want_sha):
     if not any(x.startswith('glassine.system=') for x in w) or not any(x.startswith('glassine.userdata=') for x in w) \
             or not any(x == 'glassine.img=' + i for x in w) or any(x.startswith('glassine.deploy.once=') for x in w):
         raise Bad('cmdline keys')
-    for name, sk, zk in (('vmlinuz', 'kernel_sha256', 'kernel_size'), ('initrd', 'initrd_sha256', 'initrd_size')):
+    files = [('vmlinuz', 'kernel_sha256', 'kernel_size'), ('initrd', 'initrd_sha256', 'initrd_size')]
+    # a set's device tree (docs/boot-partition.md): both keys or neither
+    if get(r, 'dtb_sha256') or get(r, 'dtb_size'):
+        v = get(r, 'dtb_sha256')
+        if len(v) != 64 or not set(v) <= hexd or not get(r, 'dtb_size').isdigit():
+            raise Bad('dtb')
+        files.append(('dtb', 'dtb_sha256', 'dtb_size'))
+    for name, sk, zk in files:
         with open(os.path.join(p, name), 'rb') as f:
             data = f.read()
         if len(data) != int(get(r, zk)) or sha(data) != get(r, sk):

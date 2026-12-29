@@ -383,6 +383,7 @@ through `gs_write` under `state/.lock`:
 state/kernel                 the device's kernel state (keys below)
 state/bootimg/<id>.img       a packed image, where the hand-off needs one (on `uefi`:
                              the kernel set's assembled initramfs)
+state/bootimg/<id>.dtb       on `uefi` with a device tree: the set's `dtb`
 state/bootimg/<id>.manifest  its record (below)
 ```
 
@@ -425,7 +426,9 @@ them and `bases remove` keeps them.
 On `uefi` the image is the set's assembled `initrd`, and the record also has
 `kernel_sha256`, `kernel_size` (of `modules/<release>/vmlinuz`) and `set_rec` (the
 sha256 of the set's `set.rec`, which is made again from the record byte for byte);
-`cmdline` is the set's whole command line. The record of the first `current_img` is the
+`cmdline` is the set's whole command line. A set with a device tree
+([boot-partition.md](boot-partition.md#a-fat-area-behind-a-base-layer)) also has `dtb`,
+`dtb_sha256` and `dtb_size`. The record of the first `current_img` is the
 installer's default set, recorded at the first install, accept or rollback when the
 loader record's default set checks: its `initrd` copied, the rest from its `set.rec`,
 `seeded=1`, and `current` its release when it was empty.
@@ -502,7 +505,7 @@ tree or initramfs for the running kernel).
 |---|---|---|
 | `bootpart-test` | the candidate's image written to a one-shot test slot, the default slot written on accept (today's `glassine-bootimg`) | boards with a spare slot; never the recovery partition (`install` refuses a `TEST_DEV` named `recovery`) |
 | `blocklist` | a cold boot of a kernel file whose storage blocks the bootloader reads: the candidate is the loader's trial, a `request=trial` in the loader record, and the loader answers its parent bootloader with `set:<id>`; the default slot written on accept | the Note Air (planned; [blocklist.md](blocklist.md), [hub#53](https://github.com/GlassineOS/hub/issues/53)) |
-| `uefi` | the candidate's kernel set written to the boot partition next to the default set, a one-shot request in the loader record, the default set changed by one write of that record ([boot-partition.md](boot-partition.md)) | a PC that starts from UEFI ([010](../specs/010-uefi-deployments/spec.md)) |
+| `uefi` | the candidate's kernel set written to the boot partition next to the default set, a one-shot request in the loader record, the default set changed by one write of that record ([boot-partition.md](boot-partition.md)) | a PC that starts from UEFI ([010](../specs/010-uefi-deployments/spec.md)), and a device whose FAT area is behind a base layer ([boot-partition.md](boot-partition.md#a-fat-area-behind-a-base-layer), [018](../specs/018-loader-below-uefi/spec.md)) |
 | `kexec`, `hardboot` | from a minimal loader / a warm reset into a staged image | not specified here |
 | empty | none: `install` refuses ("kernel updates are paused") | the Note Air today |
 

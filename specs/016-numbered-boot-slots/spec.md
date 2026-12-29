@@ -1,6 +1,7 @@
 # Feature Specification: A device with numbered boot slots
 
 **Feature branch:** `tolino-boot`
+**Later:** this device's move to the GlassineOS loader is [018](../018-loader-below-uefi/spec.md)
 **Created:** 2026-12-26
 **Builds on:** [001-deployments](../001-deployments/spec.md),
 [004-kernel-records](../004-kernel-records/spec.md),

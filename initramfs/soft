@@ -127,7 +127,8 @@ for _l in glassine-state glassine-root glassine-bootpart glassine-device glassin
 done
 gr_log() { log "$*"; }
 BOARD=$HERE/etc/glassine-boot/board.conf
-HANDOFF='' BOOT_FORM='' BOOT_PART=glassine-boot DEVICE_PART=''
+# shellcheck disable=SC2034  # BOOT_OFFSET: read by the libraries
+HANDOFF='' BOOT_FORM='' BOOT_PART=glassine-boot BOOT_OFFSET='' DEVICE_PART=''
 # shellcheck source=/dev/null
 [ ! -r "$BOARD" ] || . "$BOARD"
 
