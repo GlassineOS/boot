@@ -45,6 +45,22 @@ modules appended to the start disks (the device's kernel has them built in). It 
 nothing about the device's bootloader (the one-time start is **not yet shown on hardware**),
 storage, watchdogs or restart reason.
 
+`test/qemu/armv7-loader.sh OUTDIR` (not in `make check`; about an hour, emulated) runs
+the whole chain of a device behind a base layer
+([boot-partition.md](boot-partition.md#a-fat-area-behind-a-base-layer)) on the same disk:
+the base layer (U-Boot), the GlassineOS loader and Alpine's armv7 kernels. It needs three
+files from outside this repository, named by `UBOOT`, `LOADER` and `PACK` (see the head of
+the script), and says it was skipped (exit 77) without them. The driver stands in for the
+maker's bootloader and, by killing QEMU after a limit, for a watchdog. It goes from a first
+start the old way over `bootarea make` and `base` to an accepted update, trials that fail
+in four ways, a default set damaged or hanging, neither set starting, and power cuts in
+install, the trial request and accept (at every write of the loader's files, and at random
+moments). After every start, everything outside the boot area and the system and data
+partitions is compared. A cut is a killed QEMU: what the guest had written has reached the
+disk, so it says nothing about a disk's own write cache or a torn sector. It shows nothing
+about the maker's bootloader, the reader's storage, watchdog or suspend, and the loader's
+menu and splash.
+
 `test/qemu/test.sh` (not in `make check`: about 45 minutes, emulated) boots the real
 initramfs and a real OpenRC system in QEMU (arm64, Alpine's virt kernel) from a GPT disk
 with a btrfs system partition, an ext4 userdata, an empty ext4 `devdata` (the board's

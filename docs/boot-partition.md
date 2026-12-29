@@ -297,7 +297,7 @@ write; the loader runs when no system does.
 | `request` | empty, `trial`, `recovery`, `menu` or `other:<name>` | set by `glassine-bootimg reboot-test` (`trial`), by `reboot recovery` (`recovery`) and, on a machine whose loader shows the start menu under a parent, by the running system's "reboot to the start menu" (`reboot menu`, `menu`; [handback.md](handback.md#the-start-menu)); both through `glassine-loader-mark request` (below); cleared by the loader before it acts on it; cleared by the running system when it finds one the loader left (a loader that can't write). A PC's loader takes no `menu` request (its list opens with a key at power-on). `other:<name>` (`other:android`): the parent's other system once, written by `reboot other:android` (`glassine-reboot-clean`); the loader clears it and answers `boot=other:<name>` when the record's `other` is that name and the parent announced it, else clears it and goes by the count ([handback.md](handback.md#the-other-system)) |
 | `unmarked` | the count of starts not marked healthy, decimal | the loader (one more, before it starts the default or the previous set); the boot-success step (`0`: the healthy mark); the shutdown step (one less, 010 FR-012); the recovery (`0`, 010 FR-014) |
 | `started` | id of the set the loader started last | the loader, in the same write as the count or the cleared request |
-| `started_why` | why: `default`, `limit` (the previous set, because the count reached the limit), `choice` (the previous kernel set, picked in the list), `request` (a trial) | the loader, with `started` |
+| `started_why` | why: `default`, `limit` (the previous set, because the count reached the limit or the set the loader tried first failed its check), `choice` (the previous kernel set, picked in the list), `request` (a trial) | the loader, with `started` |
 | `deploys` | the number of entries in the deployment list, `0` to `32` | `glassine-deploy publish` (through `glassine-loader-mark deploys`), in the running system and in the recovery; the installer (`0`) |
 | `deploy1` … `deploy<n>` | `<deployment id> <state> <label>`, separated by single spaces: the state `previous`, `candidate`, `failed` or `kept` (never the current or a staged one, never one whose base is gone), in that order, the kept ones by id; the label: the base's version as `glassine-deploy list` reports it (`version`), no label when it is unknown, never the base id; where labels would read the same, each of those also carries the deployment's created time (UTC) after a space, `HH:MM`, or `HH:MM:SS` where the minute matches too; at most 41 printable ASCII characters, within the 64 the loader takes | with `deploys` |
 
@@ -318,7 +318,8 @@ write; the loader runs when no system does.
   `state/kernel` (so `retry` can give it a trial again), cancels a kernel candidate and
   leaves the notice for the next login. It acts only when the record's `started` is
   this boot's set, `started_why` is `limit`, and `state/kernel`'s `previous_img` is that
-  set and its `current_img` the record's `default`.
+  set and its `current_img` the record's `default`. This also follows a default set that
+  failed its check: the damaged set becomes `previous`, until the next accept replaces it.
   A start of the recovery is not counted and writes nothing, apart from clearing a
   `request=recovery`.
 - **A deployment picked in the list** leaves no mark in the record (010 FR-042): the
