@@ -116,6 +116,53 @@ define (the records, a kernel set, the image format) are the same in the raw for
 - Nothing else is on the partition: nothing of the person's (but the settings record
   until it is applied), no secret, no copy of the deployment state.
 
+## A FAT area behind a base layer
+
+For a device whose own bootloader starts a boot image from a numbered partition and has no
+UEFI ([specs/018](../specs/018-loader-below-uefi/spec.md)). Status: agreed design, not built.
+
+The boot partition holds two things: at its start the **base image**, a boot image in the
+maker's format with the base layer (U-Boot) as its kernel and the loader as its ramdisk; from
+byte `BOOT_OFFSET` to its end the **FAT area**, with the layout of the FAT form above. The base
+layer shows the loader the FAT area as a disk of its own, so the loader and the tools see
+nothing new. Both boot partitions of the device can hold the whole of it.
+
+- **File system:** FAT16 or FAT32, 512-byte sectors, label `GLASSINE`. (The FAT form of a PC
+  stays FAT32.)
+- **The loader** is in the base image, not in `\EFI`. The two are tried and kept together, as
+  a kernel image is in 016: written to the second partition, started once, then written to the
+  first.
+- **The ramdisk of the base image** is the loader region's content of
+  [handback.md](handback.md#the-loader-region) (header of 4096 bytes, then the loader), and in
+  the header's bytes 2048 to 4091 a text of `key=value` lines ended by a zero byte:
+  `boot_part=<n>` (the partition's number), `boot_offset=<bytes>`. The base layer refuses an
+  image whose header, CRC or keys are not valid.
+- **Writes:** the base layer passes on writes to the FAT area it shows, and to nothing else.
+- **When the loader returns** (nothing could be started), the base layer asks for the maker's
+  bootloader mode and restarts.
+
+`board.conf` of such a device: `HANDOFF=uefi`, `BOOT_PART=PARTUUID=<id>` (the first boot
+partition) and `BOOT_OFFSET=<bytes>` (a multiple of 4096, at least 1 MiB; empty: the whole
+partition, as on a PC). With `BOOT_OFFSET` set, the tools mount the area through a loop device.
+The word `glassine.boot=PARTUUID=<id>` in a kernel set's base command line names another
+partition than `BOOT_PART` for a start from the second one; it must be on the disk of the
+system partition.
+
+**The device tree of a set.** A set may hold a third file, `dtb`, with two keys in `set.rec`
+after `initrd_size`: `dtb_sha256` and `dtb_size`. The loader checks it like the other two files
+and hands it to the kernel as the EFI configuration table `EFI_DTB_TABLE_GUID`, in place of the
+firmware's. Both keys or neither; a set without them starts as before, byte for byte. The dtb's
+sha256 takes part in the set's id only when there is one: a fourth line in what is hashed.
+
+**No keyboard.** The loader record's key `key_wait=0` (absent or anything else: as before) means
+that no key is waited for and no key line is shown. Written by whoever makes the record; every
+writer keeps it.
+
+**Room.** Two sets fit, not three. Where a new trial set doesn't fit beside the default and the
+previous one, `install` first takes the previous set out of the record (one write of the
+record), then removes its files, then writes the trial. The default set is never touched. If
+it doesn't fit then either, nothing more is written and the reason is said.
+
 ## Records
 
 The records on the boot partition are text: `key=value`, one per line, each line ended

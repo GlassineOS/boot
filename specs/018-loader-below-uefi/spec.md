@@ -67,13 +67,15 @@ installed one in place.
 ## Requirements
 
 ### Layout
-- **FR-001**: The first partition holds, in fixed regions: the start image with the base
-  layer and the loader, the loader record (two copies), the start pictures, and two kernel
-  sets. A write of one region never touches another.
-- **FR-002**: The second partition is where a new loader is tried. Between trials it holds an
-  image that starts a kernel directly, without our loader.
+- **FR-001**: A boot partition holds the base layer with the loader at its start, and behind it
+  an area with the loader record and two kernel sets, laid out as on a PC
+  ([docs/boot-partition.md](../../docs/boot-partition.md), "A FAT area behind a base layer").
+- **FR-002**: The second partition can hold the whole of it too. The first installation and
+  every later change of the base layer or the loader is written there, started once, and
+  written to the first partition only after a healthy start. A new kernel alone is written to
+  the area of the first partition.
 - **FR-003**: The partition table doesn't change, and nothing below sector 38912 is ever
-  written. The maker's bootloader is never replaced.
+  written. The base layer refuses every write outside the area it shows the loader. The maker's bootloader is never replaced.
 
 ### The base layer
 - **FR-004**: It provides UEFI, the storage, the time, the watchdog and, from stage 3, the
