@@ -117,6 +117,10 @@ done
 bset BOOT_OFFSET $OFF
 ok "make: without --dtb, a dtb of another device, a release without a kernel: refused" "! $MK PARTUUID=$ID2 --set 7.0.0-a 2>$W/err && ! $MK PARTUUID=$ID2 --set 7.0.0-a --dtb dev2@aaaa 2>$W/err && grep -q 'another device' $W/err && ! $MK PARTUUID=$ID2 --set 9 --dtb $DA 2>$W/err"
 ok "make: a key the tool writes itself, or a bad one: refused" "! $MK PARTUUID=$ID2 $a --key seq=9 2>$W/err && ! $MK PARTUUID=$ID2 $a --key A=1 2>$W/err"
+bigdt() { head -c $1 /dev/urandom > $W/dt; _d=dev1@$(sha256sum $W/dt | cut -c1-16); mv $W/dt $SYS/boot/dtb/$_d.dtb; echo $_d; }
+BIG=$(bigdt 1048577) MAX=$(bigdt 1048576)
+ok "make: a dtb over 1 MiB (the loader's limit): refused" "! $MK PARTUUID=$ID2 --set 7.0.0-a --dtb $BIG 2>$W/err && grep -q 'larger than 1048576' $W/err"
+ok "make: a dtb of exactly 1 MiB passes that check" "! $MK PARTUUID=$ID2 --set 9 --dtb $MAX 2>$W/err && ! grep -q 'larger than' $W/err"
 mkrel 8.0.0-big 45000
 ok "make: a set that doesn't fit the area: refused" "! $MK PARTUUID=$ID2 --set 8.0.0-big --dtb $DA 2>$W/err && grep -q 'nothing written' $W/err"
 rm -rf $SYS/modules/8.0.0-big
@@ -189,6 +193,7 @@ ok "restart-check: nothing for this start's set" "[ -z \"\$(sh /p/sbin/glassine-
 ok "status and kernels" "$B status | grep -qx state=none && $B kernels | grep -qx '7.0.0-a set:$SET1' && no_loops"
 
 # --- install, reboot-test, accept, rollback, cancel, retry ---------------------------------
+ok "install: a dtb over 1 MiB: refused" "! $B install 7.1.0-b --initramfs c1@1 --dtb $BIG >/dev/null 2>$W/err && grep -q 'larger than 1048576' $W/err && [ -z \"\$(rec trial)\" ]"
 ok "install: without --dtb the current set's dtb" "$B install 7.1.0-b --initramfs c1@1 >/dev/null 2>$W/err && C1=\$(kv candidate_img) && [ \$(gs_kv $BI/\$C1.manifest dtb) = $DA ] && [ \$(rec trial) = \$C1 ] && [ \$(rec key_wait) = 0 ] && no_loops"
 C1=$(kv candidate_img)
 ok "install: the set by the loader's rules" "area 1 && $M set-ok $W/m $C1 \$($M get $W/m trial_rec); r=\$?; unarea; [ \$r = 0 ]"

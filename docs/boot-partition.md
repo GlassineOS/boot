@@ -164,6 +164,8 @@ after `initrd_size`: `dtb_sha256` and `dtb_size`. The loader checks it like the 
 and hands it to the kernel as the EFI configuration table `EFI_DTB_TABLE_GUID`, in place of the
 firmware's. Both keys or neither; a set without them starts as before, byte for byte. The dtb's
 sha256 takes part in the set's id only when there is one: a fourth line in what is hashed.
+A `dtb` is at most 1 MiB (1048576 bytes): the loader takes no larger one, and `install` and
+`bootarea make` refuse it.
 `glassine-bootimg install <release> --dtb <device>@<id>` takes the tree from `boot/dtb/`;
 without `--dtb` it takes the current set's. A board without `DEVICE` refuses `--dtb`. The tree
 is kept with the image record as `state/bootimg/<id>.dtb`, so the set can be written again.

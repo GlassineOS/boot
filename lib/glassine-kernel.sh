@@ -1083,6 +1083,7 @@ gk_ue_image() {
     [ -r "$_uk" ] || die "$1: $_ui has no ${_um}"
 }
 
+GK_DTB_MAX=1048576
 # gk_dtb_ok CMD DEVICE@ID: a device tree of this board in boot/dtb/
 gk_dtb_ok() {
     case "$2" in *@*) ;; *) die "$1: --dtb takes DEVICE@ID" ;; esac
@@ -1092,6 +1093,9 @@ gk_dtb_ok() {
     [ -n "$DEVICE" ] || die "$1: no DEVICE in $BOARD (it names the device trees this board boots)"
     [ "${2%@*}" = "$DEVICE" ] || die "$1: device tree $2 is for another device than $DEVICE"
     [ -r "$SYS/boot/dtb/$2.dtb" ] || die "$1: no $SYS/boot/dtb/$2.dtb"
+    # a kernel set's dtb: the loader starts no set with a larger one
+    { [ "$HANDOFF" != uefi ] || [ "$(stat -c %s "$SYS/boot/dtb/$2.dtb")" -le "$GK_DTB_MAX" ]; } ||
+        die "$1: device tree $2 is larger than $GK_DTB_MAX bytes, the most the loader takes"
 }
 
 # gk_rule1 CMD MODDIR COMMIT12@ID: the initramfs is there and the kernel provides
