@@ -119,8 +119,9 @@ define (the records, a kernel set, the image format) are the same in the raw for
 ## A FAT area behind a base layer
 
 For a device whose own bootloader starts a boot image from a numbered partition and has no
-UEFI ([specs/018](../specs/018-loader-below-uefi/spec.md)). Status: the running system's side is built and host-tested (`test/bootarea`); the base layer
-and the loader are not part of this repository, and nothing has run on a device.
+UEFI ([specs/018](../specs/018-loader-below-uefi/spec.md)). Status: the running system's side is built and host-tested (`test/bootarea`), and the whole
+chain, with the base layer and the loader of the loader repository, runs in QEMU
+(`test/qemu/armv7-loader.sh`). Nothing of it has been written to a device.
 
 The boot partition holds two things: at its start the **base image**, a boot image in the
 maker's format with the base layer (U-Boot) as its kernel and the loader as its ramdisk; from

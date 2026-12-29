@@ -1,7 +1,7 @@
 # Feature Specification: The GlassineOS loader on a device without UEFI
 
 **Feature branch:** `tolino-loader`
-**Created:** 2026-12-29 · **Status:** stage 1 shown on the device from memory; nothing installed
+**Created:** 2026-12-29 · **Status:** stage 1 shown on the device from memory; stage 2 shown in QEMU (SC-001); nothing installed
 **Builds on:** [010-uefi-deployments](../010-uefi-deployments/spec.md) (the loader's
 decisions), [011-boot-splash](../011-boot-splash/spec.md),
 [012-device-boot-partition](../012-device-boot-partition/spec.md) (a parent bootloader),
