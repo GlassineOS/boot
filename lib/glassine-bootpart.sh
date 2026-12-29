@@ -340,14 +340,17 @@ gp_assemble() {
     [ -z "$5" ] || { gp_pad4 "$1" && cat "$5" >> "$1"; } || return 1
 }
 
-# gp_set_check DIR ID REC_SHA: the set in DIR/glassine/sets/ID is complete and
+# gp_set_check DIR ID REC_SHA [recovery]: the set in DIR/glassine/sets/ID (the
+# recovery image in DIR/glassine/recovery/ID, which may have no initrd) is complete and
 # matches, as the loader checks it (boot-partition.md, "How the loader checks and
 # starts a set"; 010 FR-007): set.rec's sha256 is REC_SHA, the record is valid, its
 # id the directory's, its fields well formed, its command line within the rules,
 # vmlinuz and initrd of the record's sizes and sums (read with O_DIRECT). 1 = no,
 # GP_WHY says why.
 gp_set_check() {
-    _gp_cd=$1/glassine/sets/$2 _gp_cr=$GP_TMP/glassine-bootpart.set.$$
+    _gp_cd=$1/glassine/sets/$2
+    [ "${4:-}" != recovery ] || _gp_cd=$1/glassine/recovery/$2
+    _gp_cr=$GP_TMP/glassine-bootpart.set.$$
     [ -r "$_gp_cd/set.rec" ] || { GP_WHY="set $2 has no set.rec"; return 1; }
     _gp_csz=$(wc -c < "$_gp_cd/set.rec")
     [ "$_gp_csz" -le 65536 ] || { GP_WHY="set $2: set.rec is too large"; return 1; }
@@ -359,8 +362,13 @@ gp_set_check() {
     _gp_cds=$(gp_get "$_gp_cr" dtb_sha256) _gp_cdz=$(gp_get "$_gp_cr" dtb_size)
     rm -f "$_gp_cr"
     [ "$_gp_ci" = "$2" ] && echo "$_gp_ci" | grep -qx '[0-9a-f]\{16\}' || { GP_WHY="set $2: its id is not its directory's"; return 1; }
-    echo "$_gp_cks" | grep -qx '[0-9a-f]\{64\}' && echo "$_gp_cis" | grep -qx '[0-9a-f]\{64\}' &&
-        echo "$_gp_ckz" | grep -qx '[0-9]\+' && echo "$_gp_ciz" | grep -qx '[0-9]\+' || { GP_WHY="set $2: its record's sums or sizes are not well formed"; return 1; }
+    _gp_cin="initrd $_gp_ciz $_gp_cis"
+    if [ "${4:-}" = recovery ] && [ -z "$_gp_cis$_gp_ciz" ]; then
+        _gp_cin=''
+    else
+        echo "$_gp_cis" | grep -qx '[0-9a-f]\{64\}' && echo "$_gp_ciz" | grep -qx '[0-9]\+' || { GP_WHY="set $2: its record's sums or sizes are not well formed"; return 1; }
+    fi
+    echo "$_gp_cks" | grep -qx '[0-9a-f]\{64\}' && echo "$_gp_ckz" | grep -qx '[0-9]\+' || { GP_WHY="set $2: its record's sums or sizes are not well formed"; return 1; }
     gp_cmdline_ok "$_gp_cc" "$2" || return 1
     # a set's device tree: both keys or neither
     _gp_cdt=''
@@ -369,7 +377,7 @@ gp_set_check() {
             { GP_WHY="set $2: its record's dtb_sha256 and dtb_size are not both there and well formed"; return 1; }
         _gp_cdt="dtb $_gp_cdz $_gp_cds"
     fi
-    for _gp_cf in "vmlinuz $_gp_ckz $_gp_cks" "initrd $_gp_ciz $_gp_cis" ${_gp_cdt:+"$_gp_cdt"}; do
+    for _gp_cf in "vmlinuz $_gp_ckz $_gp_cks" ${_gp_cin:+"$_gp_cin"} ${_gp_cdt:+"$_gp_cdt"}; do
         set -- $_gp_cf
         [ -r "$_gp_cd/$1" ] && [ "$(wc -c < "$_gp_cd/$1")" = "$2" ] || { GP_WHY="set $_gp_ci: $1 is missing or not $2 bytes"; return 1; }
         [ "$(gp_read "$_gp_cd/$1" "$2" | sha256sum | cut -d' ' -f1)" = "$3" ] || { GP_WHY="set $_gp_ci: $1 doesn't match its sum"; return 1; }
@@ -423,6 +431,29 @@ gp_sweep() {
         rm -rf "${_gp_wd:?}" && echo "set ${_gp_wd##*/}"
     done
     find "$1/glassine" -name '*.new' 2>/dev/null | while read -r _wf; do rm -rf "${_wf:?}" && echo "${_wf#"$1"/}"; done
+    sync
+}
+
+# gp_sweep_recovery DIR [KEEP]: removes the directories under glassine/recovery/
+# that neither valid slot names, but KEEP. Where the record names no recovery image
+# that checks, a directory that checks by itself stays: the loader starts such a one
+# (boot-partition.md, "What the loader does with it"). Needs gp_in_use first. Prints
+# what it removed, one per line.
+gp_sweep_recovery() {
+    _gp_vn=" $(for _gp_vf in "$GP_REC" "$GP_OREC"; do [ ! -r "$_gp_vf" ] || gp_get "$_gp_vf" recovery; done | tr '\n' ' ') ${2:-} "
+    _gp_vg=''
+    for _gp_vd in "$1"/glassine/recovery/*; do
+        [ -e "$_gp_vd" ] || continue
+        case $_gp_vn in *" ${_gp_vd##*/} "*) continue ;; esac
+        if [ -z "$_gp_vg" ]; then
+            _gp_vg=no _gp_vc=$(gp_get "$GP_REC" recovery)
+            [ -z "$_gp_vc" ] || ! gp_set_check "$1" "$_gp_vc" "$(gp_get "$GP_REC" recovery_rec)" recovery || _gp_vg=yes
+        fi
+        if [ $_gp_vg = no ] && [ -f "$_gp_vd/set.rec" ] && gp_set_check "$1" "${_gp_vd##*/}" "$(gp_sha "$_gp_vd/set.rec")" recovery; then
+            continue
+        fi
+        rm -rf "${_gp_vd:?}" && echo "recovery ${_gp_vd##*/}"
+    done
     sync
 }
 

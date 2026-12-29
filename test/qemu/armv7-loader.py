@@ -4,7 +4,7 @@
 
   armv7-loader.py images OUT    the base images of both boot partitions, and the
                                 device trees
-  armv7-loader.py run OUT [STEP...]   the steps (a b c d e f; default all)
+  armv7-loader.py run OUT [STEP...]   the steps (a b c d e f g; default all)
 
 Per start the stand-in takes the boot image out of p1, or out of p2 once when the guest
 asked for "recovery", and starts QEMU with it: an image whose ramdisk is a packed
@@ -123,11 +123,13 @@ class VM:
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.th = threading.Thread(target=self._read, daemon=True)
         self.th.start()
-        m = self.wait(r'QTEST READY (\S+) (.*)\n|QTEST HANG|the loader came back', limit)
+        m = self.wait(r'QTEST READY (\S+) (.*)\n|QTEST HANG|the loader came back|QTEST RECOVERY (.*)\n', limit)
         if m is None:
             self.result = 'exit' if self.eof else 'timeout'
         elif m.group(0).startswith('QTEST READY'):
             self.result, self.krel, self.cmdline = 'ready', m.group(1), m.group(2).strip()
+        elif m.group(0).startswith('QTEST RECOVERY'):
+            self.result, self.cmdline = 'recovery', m.group(3).strip()
         else:
             self.result = 'hang' if 'HANG' in m.group(0) else 'back'
         s = re.findall(r'START_KERNEL ([0-9a-f]{16})', self.buf)
@@ -551,6 +553,121 @@ def step_f(base, pool):
         f.result()
 
 
+# --- the recovery ----------------------------------------------------------------------------
+REC = '/run/glassine/system/qtest/rec'
+
+
+def to_recovery(v, label, want):
+    """`reboot recovery` in the running system v: the recovery `want` starts, once."""
+    v.send('reboot_recovery')
+    ok(f'{label}: reboot recovery restarts', v.gone())
+    v.end()
+    t = VM(v.disk, 'recovery', limit=180)
+    ok(f'{label}: the recovery starts', t.result == 'recovery' and f'glassine.img={want}' in t.cmdline and 'why=' in t.buf,
+       f'{t.result} want {want}')
+    t.gone()
+    t.end()
+
+
+def update(v, label, was):
+    """`recovery install` of the second image in the running system v: finished."""
+    rc, out = v.sh(f'glassine-bootimg recovery install {REC}2', limit=600)
+    a = v.area()
+    ok(f'{label}: the update is finished: the new image, the same two sets, state agrees',
+       rc == 0 and a['ok'] and a.get('recovery') not in ('', None, was['recovery']) and a.get('default') == was['default']
+       and a.get('previous') == was['previous'] == v.state('previous_img'), f'{rc} {a} {out[-500:]}')
+    return a.get('recovery'), out
+
+
+def cut_rec(snap, n, was):
+    """One cut at the n-th write of the update. False: n is past the last write."""
+    d = snap.copy(f'g-cut{n}')
+    v = VM(d, 'cut')
+    if v.result != 'ready':
+        ok(f'g cut {n}: the system is up before the cut', False, v.result)
+        return True
+    num, at = v.send(f'cut_at {n}; glassine-bootimg recovery install {REC}2')
+    m = v.wait(rf'QTEST CUT|QTEST END {num} \d+', 600, at)
+    reached = bool(m) and 'CUT' in m.group(0)
+    v.kill()
+    if not reached:
+        ok(f'g cut {n}: past the last write the update ran to its end', bool(m), 'timeout')
+        os.unlink(d.path)
+        return False
+    v = VM(d, 'next')
+    if not ok(f'g cut at write {n}: the next start is the system', v.result == 'ready' and v.running() == was['default'], v.result):
+        return True
+    a = v.area()
+    ok(f'g cut at write {n}: the default set, a named previous one and the named recovery check',
+       a['ok'] and a.get('default') == was['default'] and a.get('previous') in ('', was['previous']) and bool(a.get('recovery')), str(a))
+    v.sh('healthy')
+    to_recovery(v, f'g cut at write {n}', a.get('recovery'))
+    v = settled(d, 'new', 'again')
+    update(v, f'g cut at write {n}', was)
+    v.reboot()
+    os.unlink(d.path)
+    return True
+
+
+def step_g(d, pool):
+    p1 = f'PARTUUID={SIG}-01'
+    q = '/run/glassine/system/qtest'
+    v = VM(d, 'old', written=('p1 base',))
+    ok('g: the first start, the old way, is up', v.result == 'ready' and not v.base, v.result)
+    rc, out = v.sh(f'glassine-bootimg bootarea make {p1} --set {OLD} --dtb {GOOD} --initramfs {U(1)} --key key_wait=0 '
+                   f'--recovery {REC}1 --default-slot', limit=600)
+    ok('g: bootarea make with the recovery', rc == 0, out[-400:])
+    rc, out = v.sh(f'glassine-bootimg bootarea base {p1} {q}/base1.img --default-slot')
+    ok('g: bootarea base', rc == 0, out[-300:])
+    v.reboot()
+    d.outside('g: after base', ())
+    v = settled(d, 'old', 'first')
+    a = v.area()
+    r1 = a.get('recovery')
+    ok('g: through the base layer, the record names the recovery and it checks', v.base and a['ok'] and bool(r1), str(a))
+    v.reboot()
+    accept(d, NEW, U(4), 'u4')
+    v = settled(d, 'new', 'two')
+    was = v.area()
+    ok('g: two kernel sets beside the recovery', was['ok'] and bool(was.get('previous')) and was.get('recovery') == r1, str(was))
+    note('g: the area: ' + v.val('mkdir -p /run/d && l=$(losetup -f) && losetup -r -o $OFF $l $BP1 && mount -t vfat -o ro $l /run/d && '
+                                 'du -k /run/d/glassine/sets/* /run/d/glassine/recovery/*; df -Pk /run/d; umount /run/d; losetup -d $l'))
+    to_recovery(v, 'g', r1)
+    v = settled(d, 'new', 'back')
+    a = v.area()
+    ok('g: the start after it is the system again, no request left',
+       v.running() == was['default'] == a.get('default') and not a.get('request'), str(a))
+    v.reboot()
+    snap = d.copy('g-two')
+
+    x = snap.copy('g-damaged')
+    v = settled(x, 'new', 'setup')
+    v.sh(DAMAGE.format(f'{was["default"]} {was["previous"]}'))
+    v.reboot()
+    for i in (1, 2):
+        t = VM(x, f'start{i}', limit=180)
+        ok(f'g both sets damaged: start {i} is the recovery', t.result == 'recovery' and f'glassine.img={r1}' in t.cmdline, t.result)
+        t.gone()
+        t.end()
+    os.unlink(x.path)
+
+    u = snap.copy('g-update')
+    v = settled(u, 'new', 'update')
+    r2, out = update(v, 'g uncut', was)
+    ok('g: the update took the previous set out for room and brought it back', 'is taken out' in out and 'is back' in out, out[-500:])
+    v.sh('healthy')
+    to_recovery(v, 'g updated', r2)
+    v = settled(u, 'new', 'back')
+    v.reboot()
+    os.unlink(u.path)
+
+    most = 16
+    futs = [pool.submit(cut_rec, snap, n, was) for n in range(most)]
+    reached = [f.result() for f in futs]
+    k = sum(reached)
+    ok(f'g: cut at each of the {k} writes of the update', 8 <= k < most and reached == [True] * k + [False] * (most - k), str(reached))
+
+
 def run(steps):
     global OLD, NEW, GOOD, HANG
     OLD, NEW = open(f'{OUT}/files/old').read().strip(), open(f'{OUT}/files/new').read().strip()
@@ -568,9 +685,12 @@ def run(steps):
             ok(f'{f.__name__} ran to its end', False, repr(e))
 
     t0 = time.time()
-    guarded(step_a, main)
-    guarded(step_b, main)
-    after_b = main.copy('after-b')
+    for_g = main.copy('g') if 'g' in steps else None      # g starts from the new disk
+    after_b = None
+    if set(steps) & set('abcdef'):
+        guarded(step_a, main)
+        guarded(step_b, main)
+        after_b = main.copy('after-b')
     with concurrent.futures.ThreadPoolExecutor(WORKERS - 1) as pool:
         side = []
         if 'd' in steps:
@@ -584,6 +704,9 @@ def run(steps):
     if 'f' in steps:
         with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
             guarded(step_f, after_b, pool)
+    if 'g' in steps:
+        with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
+            guarded(step_g, for_g, pool)
     for base, name in ((True, 'through the base layer'), (False, 'the old way (-kernel)')):
         t = [x for x in timings if x[0] == base]
         if t:
@@ -601,4 +724,4 @@ def run(steps):
 if MODE == 'images':
     images()
 else:
-    sys.exit(run(sys.argv[3:] or list('abcdef')))
+    sys.exit(run(sys.argv[3:] or list('abcdefg')))

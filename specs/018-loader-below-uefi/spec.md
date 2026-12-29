@@ -58,7 +58,17 @@ current system, the previous one, the previous kernel, and the maker's bootloade
 written to the first only after a healthy start. A loader that fails its trial leaves the
 installed one in place.
 
+### Scenario 6 – Neither kernel starts, or the person asks for the recovery (P1)
+**Given** a system that doesn't start, or a person who restarts into the recovery from the
+power menu, **then** the GlassineOS recovery
+([008](../008-recovery/spec.md)) starts from the same partition. It shows its page on the
+panel, takes touch and the power key, and offers what it offers on every device: another
+deployment, roll back, reset, diagnostics, and access for the installer over USB. Left alone
+for ten minutes, it restarts into the last good system.
+
 ### Edge cases
+- The recovery is missing or damaged: the maker's bootloader mode, as before.
+- The recovery's screen doesn't work: USB still does.
 - The power goes while a kernel is written: the loader and the other kernel are untouched.
 - The power goes while the loader is written to the first partition: the device can't start
   by itself; the way back is bootloader mode and a computer, as in 016.
@@ -78,7 +88,7 @@ installed one in place.
   written. The base layer refuses every write outside the area it shows the loader. The maker's bootloader is never replaced.
 
 ### The base layer
-- **FR-004**: It provides UEFI, the storage, the time, the watchdog and, from stage 3, the
+- **FR-004**: It provides UEFI, the storage, the time, the watchdog and, from stage 4, the
   screen. It has no network, no command prompt and no stored settings.
 - **FR-005**: It changes no voltage and writes no permanent memory of any chip.
 - **FR-006**: It is pinned to an official U-Boot release, with our changes as patches in a
@@ -91,7 +101,21 @@ installed one in place.
   system takes it over. Its time is longer than the slowest start measured.
 - **FR-008a**: No key is waited for on a device without one.
 - **FR-009**: Each kernel set carries its own hardware description (device tree).
-- **FR-010**: When neither kernel starts, the device goes to the maker's bootloader mode.
+- **FR-010**: When neither kernel starts, the recovery starts. When that can't start either,
+  the device goes to the maker's bootloader mode.
+
+### The recovery
+- **FR-014**: The recovery image is in the area of the first partition, beside the two kernel
+  sets, in the form [docs/boot-partition.md](../../docs/boot-partition.md) gives it ("The
+  recovery image"), with a device tree of its own. It has its own small kernel (008 FR-014)
+  and needs nothing from the system partition to start.
+- **FR-015**: A kernel update never removes it. An update of the recovery may take the
+  previous kernel set out to make room, never the default one, and says so. A power cut
+  during it leaves a system that starts, and the next writer finishes or removes the rest.
+- **FR-016**: The recovery takes the panel's drive data and voltage from the unit, as the
+  system does (FR-011). Without them it has no screen and still answers over USB.
+- **FR-017**: It never writes the maker's bootloader or anything below sector 38912, also not
+  when the computer asks for it.
 
 ### The screen
 - **FR-011**: The panel's drive data and voltage come from the unit itself. No repository or
@@ -107,8 +131,10 @@ Each stage ends with a result on the device, and the next begins only after it.
    loader, and the loader starts the installed kernel. Time measured.
 2. **Installed without a picture:** kernel choice, watchdog, return from a hang, updates.
    First tried from the second partition.
-3. **The start picture.**
-4. **The start menu**, with touch.
+3. **The recovery** (scenario 6). It doesn't depend on the start picture: it draws with its own
+   kernel. First started from memory, then from the area.
+4. **The start picture.** Built at the same time as the recovery, tried after it.
+5. **The start menu**, with touch.
 
 ## Success criteria
 
@@ -117,7 +143,18 @@ Each stage ends with a result on the device, and the next begins only after it.
 - **SC-002**: On the device: a kernel that hangs at its first instruction is followed by the
   previous kernel, with no one touching the device.
 - **SC-003**: On the device: hibernation and resume work as before.
+- **SC-005**: In an emulated 32-bit machine: two sets that don't start are followed by the
+  recovery; a power cut at every write of its installation and update.
+- **SC-006**: On the device: the recovery starts from the power menu, is readable, is used by
+  touch and by the power key alone, changes the deployment, and restarts by itself.
 - **SC-004**: From switching on to the desktop takes at most 2 seconds longer than today.
+
+## Room
+
+Measured on 2026-12-29: the area is 30 MiB. A kernel set is about 10.5 MB, so two take 21 MB.
+The recovery's kernel is 3.5 MB (no modules, compressed with xz) and its memory image 2.7 MB
+without the screen's programs. That leaves about 3 MB, too little for a second copy of the
+recovery during its update: hence FR-015.
 
 ## Not part of this
 

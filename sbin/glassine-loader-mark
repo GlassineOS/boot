@@ -128,7 +128,13 @@
 # Exit: 0 written or nothing to write, 1 not written (said; for request: the
 # record in use is as it was, or holds a request the loader won't take), 2 usage,
 # 3 (has-record) no loader record, (request, can-request) this board's loader
-# takes no such request, 6 busy (the state lock stayed held).
+# takes no such request, 4 (request and can-request recovery, a board with a FAT
+# area behind a base layer: HANDOFF=uefi with BOOT_OFFSET) no recovery request now,
+# and the bootloader's own recovery reason must not be used instead (said), 6 busy
+# (the state lock stayed held).
+# On such a board `request recovery` is refused on a start from the second boot
+# partition (the next start is from the first, whose record this isn't) and without a
+# recovery image that the record names and that checks.
 # Test hooks: GLASSINE_DEPLOY_CONF, GLASSINE_BI_BOARD, GLASSINE_BI_CMDLINE,
 # GLASSINE_BI_LIB, GLASSINE_BI_SYSTEM, GLASSINE_BI_RUN_DIR, GLASSINE_BI_TMP,
 # GLASSINE_LOADER_DIR (the loader package's directory), and
@@ -176,6 +182,9 @@ esac
 . "$GBLIB/glassine-bootpart.sh"
 # shellcheck disable=SC2034  # read by the library
 GP_TMP=${GLASSINE_BI_TMP:-/run}
+# strict: every failure is exit 4 (see above)
+strict=0
+strict_exit() { if [ $strict = 0 ] || [ "$1" = 0 ]; then exit "$1"; fi; exit 4; }
 # other_loader_ok: the loader that is in the boot partition takes request=other:NAME.
 # The loader package's release file (LOADER_DIR/release, loader=vX.Y.Z) names a release
 # from OTHER_MIN on, and the region loader holds exactly the package's loader.efi (the
@@ -200,6 +209,13 @@ other_loader_ok() {
 kind=$(gp_kind "$HANDOFF" "$BOOT_FORM"); kr=$?
 [ $kr != 2 ] || { say "board.conf: the boot partition's form is wrong: nothing written"; exit 1; }
 case $cmd in request|can-request)
+    if [ "$what" = recovery ] && [ "$kind" = uefi ] && [ -n "$BOOT_OFFSET" ]; then
+        strict=1
+        if gp_second "$CMDLINE" "$BOOT_PART"; then
+            say "this start came from the second boot partition (glassine.boot=): the next one is from the first, so no recovery request from here"
+            exit 4
+        fi
+    fi
     if ! gp_has_record "$kind"; then
         [ "$cmd" = can-request ] || say "this board keeps no loader record (board.conf: no HANDOFF=uefi, no BOOT_FORM=raw): no $what request written"
         exit 3
@@ -279,6 +295,7 @@ else
 fi
 
 if [ "${GLASSINE_LOADER_MARK_LOCKED:-}" != 1 ]; then
+    trap 'strict_exit $?' EXIT
     [ -d "$SYS/state" ] || { say "the system partition's state is not at $SYS: nothing written"; exit 1; }
     # shellcheck source=../lib/glassine-state.sh
     . "$GBLIB/glassine-state.sh" && gs_lock_init "$SYS/state" || { say "cannot make $SYS/state/.lock (0600): nothing written"; exit 1; }
@@ -291,7 +308,8 @@ if [ "${GLASSINE_LOADER_MARK_LOCKED:-}" != 1 ]; then
 fi
 
 rc=0
-trap 'gp_close >/dev/null 2>&1; gp_clean; rm -f "${DL:-}"' EXIT
+at_exit() { _xc=$?; gp_close >/dev/null 2>&1; gp_clean; rm -f "${DL:-}"; strict_exit "$_xc"; }
+trap at_exit EXIT
 [ -z "$BOOT_OFFSET" ] || trap 'exit 1' TERM INT HUP
 gp_open "$kind" "$CMDLINE" "$BOOT_PART" "$MNT" || { say "$GP_WHY: nothing written"; exit 1; }
 if ! gp_in_use "$GP_DIR"; then
@@ -370,6 +388,19 @@ request)
         exit 3
     fi
     rm -f "$GP_TMP/glassine-bootpart.ldr.$$"
+    # a FAT area behind a base layer: without a recovery that checks, the loader would
+    # end in the bootloader's mode
+    if [ $strict = 1 ]; then
+        rid=$(gp_get "$GP_REC" recovery)
+        if [ -z "$rid" ]; then
+            say "no recovery image is installed (glassine-bootimg recovery install): nothing written"
+            exit 4
+        fi
+        if ! gp_set_check "$GP_DIR" "$rid" "$(gp_get "$GP_REC" recovery_rec)" recovery; then
+            say "the recovery image doesn't check ($GP_WHY): nothing written"
+            exit 4
+        fi
+    fi
     if [ "$cur" = "$want" ] && { [ -z "$want" ] || [ "$GP_BOTH" = 1 ]; }; then
         say "request: the record holds request=$cur already: nothing written"
     elif ! gp_write "$GP_DIR" "request=$want"; then

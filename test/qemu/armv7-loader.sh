@@ -13,6 +13,9 @@
 #   e  neither set starts
 #   f  power cuts in install, the trial request and accept, at every write and at
 #      random moments
+#   g  the recovery (a stand-in image): there from `bootarea make`; `reboot recovery`
+#      starts it once; both sets damaged lead to it; `recovery install` updates it,
+#      with a power cut at every write of the update
 # After every start: everything outside the boot area and p3/p4 as before.
 #
 # Not part of `make check`. Needs Docker, a buildx builder for linux/arm/v7
@@ -21,7 +24,8 @@
 #   LOADER=  an armv7 glassine-loader.efi (GlassineOS/loader, make ARCH=armv7)
 #   PACK=    the base layer's tools/pack-loader.py
 # No loop devices on the host, no privileges.
-#   armv7-loader.sh OUTDIR [STEP...]   (c d e f; a and b always run)
+#   armv7-loader.sh OUTDIR [STEP...]   (a to g, default all; c to f run a and b first,
+#                                      g alone starts from the new disk)
 # QTEST_OPS names the operations of step f to cut, QTEST_SEED its random moments.
 # exit 0 = every check passed, 77 = skipped; logs in OUTDIR/logs
 set -eu
@@ -60,4 +64,4 @@ run images /out
 # shellcheck disable=SC2086  # CAPS
 docker run --rm $CAPS -v "$P":/p:ro -v "$OUT":/out -e QTEST_STARTS="c1 c2 c3 $(for n in 1 2 3 4 5 6 7; do printf '00000000000%s@1 ' $n; done)" \
     -e QTEST_DISK_HOOK=/p/test/qemu/armv7-loader-disk.sh alpine:3.22 sh /p/test/qemu/armv7-disk.sh
-run run /out ${1+a b "$@"}
+run run /out "$@"

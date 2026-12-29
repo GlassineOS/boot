@@ -706,8 +706,12 @@ gk_ue_put_set() {
     # a FAT area behind a base layer holds two sets, not three
     [ -z "${BOOT_OFFSET:-}" ] || gk_ue_room "$1" "$_need"
     _free=$(gk_ue_free)
-    [ -n "$_free" ] && [ "$_free" -ge "$_need" ] ||
-        { rm -f "$_ps"; GP_WHY="the boot partition has ${_free:-?} KiB free, set $1 needs $_need KiB"; return 1; }
+    [ -n "$_free" ] && [ "$_free" -ge "$_need" ] || {
+        rm -f "$_ps"; GP_WHY="the boot partition has ${_free:-?} KiB free, set $1 needs $_need KiB"
+        [ -z "${BOOT_OFFSET:-}" ] || [ ! -d "$GK_BP/glassine/recovery" ] ||
+            GP_WHY="$GP_WHY (the recovery image, which stays, takes $(du -sk "$GK_BP/glassine/recovery" | cut -f1) KiB)"
+        return 1
+    }
     if mkdir -p "$_pd" && gp_put "$_pk" "$_pd/vmlinuz" && gp_put "$BI/$1.img" "$_pd/initrd" &&
         { [ -z "$_pdt" ] || gp_put "$BI/$1.dtb" "$_pd/dtb"; } && gp_put "$_ps" "$_pd/set.rec" &&
         gk_ue_set_ok "$1"; then
@@ -721,16 +725,44 @@ gk_ue_put_set() {
 
 gk_ue_free() { df -Pk "$GK_BP" | awk 'NR == 2 { print $4 }'; }
 
+# gk_ue_reclaim: a FAT area behind a base layer, mounted: clusters that a power cut
+# left allocated with no file (FAT writes its table and its directories apart) are
+# freed: dosfstools' fsck.fat on the area unmounted makes them files (FSCKnnnn.REC at
+# the top), which are removed. They would otherwise be lost for good, in an area with
+# no room to lose. 1 = nothing done: no such area, or no fsck.fat
+gk_ue_reclaim() {
+    [ -n "${BOOT_OFFSET:-}" ] && [ -n "$GK_BPMNTD" ] || return 1
+    _fsck=$(command -v fsck.fat || command -v fsck.vfat) || return 1
+    _fdev=$(gk_ue_dev) || return 1
+    gk_ue_umount
+    [ -z "$GK_BP" ] || return 1
+    if gp_loop "$_fdev" "$BOOT_OFFSET" rw; then
+        # 1: it repaired something
+        "$_fsck" -a "$GP_LOOP" > "$TMP/glassine-bootimg.fsck.$$" 2>&1
+        _frc=$?
+        [ $_frc = 0 ] || log "the boot partition's file system was checked ($_frc): $(tail -n 3 "$TMP/glassine-bootimg.fsck.$$" | tr '\n' ' ')"
+        rm -f "$TMP/glassine-bootimg.fsck.$$"
+        sync; gp_loop_end; exec 8<&-
+        # shellcheck disable=SC2034  # read by gp_close and gp_read
+        GP_BDEV=''
+    fi
+    gk_ue_mount || die "the boot partition can't be mounted again after its file system check"
+    rm -f "${GK_BP:?}"/FSCK[0-9][0-9][0-9][0-9].REC
+    sync
+}
+
 # gk_ue_room ID NEED: room for set ID (NEED KiB) in the area (docs/boot-partition.md,
-# "Room"): first what no slot names is removed; then, only where that makes enough,
+# "Room"): first what no slot names is removed (a cut recovery update's rest too; the
+# recovery image the record names is never removed); then, only where that makes enough,
 # the trial set and then the previous set are taken out of the record (written twice,
 # so neither slot names them) and removed. The default set and ID are never touched.
 # Says nothing; the caller checks the free space.
 gk_ue_room() {
     [ "$(gk_ue_free)" -lt "$2" ] || return 0
     gp_in_use "$GK_BP" || return 0
-    gp_sweep "$GK_BP" "$1" | while read -r _sw; do log "removed from the boot partition: $_sw"; done
+    { gp_sweep "$GK_BP" "$1"; gp_sweep_recovery "$GK_BP"; } | while read -r _sw; do log "removed from the boot partition: $_sw"; done
     [ "$(gk_ue_free)" -lt "$2" ] || return 0
+    ! gk_ue_reclaim || [ "$(gk_ue_free)" -lt "$2" ] || return 0
     _rd=$(gp_get "$GP_REC" default) _rt=$(gp_get "$GP_REC" trial) _rp=$(gp_get "$GP_REC" previous)
     _rg=$(gk_ue_free)
     for _rv in "$_rt" "$_rp"; do
@@ -754,10 +786,12 @@ gk_ue_room() {
 # gk_ue_settle [KEY=VALUE...]: the loader record written with the changes, then
 # once more, so both slots are valid and neither names what goes; then what no slot
 # names is removed (boot-partition.md, "Before files are removed"). GK_UE_KEEP: a set
-# id to keep. 1 = a write failed (nothing removed).
+# id to keep; GK_UE_KEEP_REC: a recovery image to keep (a FAT area behind a base
+# layer: the recovery's rest is removed here too). 1 = a write failed (nothing removed).
 gk_ue_settle() {
     gp_write "$GK_BP" "$@" && gp_write "$GK_BP" && gp_in_use "$GK_BP" && [ "$GP_BOTH" = 1 ] || return 1
-    gp_sweep "$GK_BP" "${GK_UE_KEEP:-}" | while read -r _sw; do log "removed from the boot partition: $_sw"; done
+    { gp_sweep "$GK_BP" "${GK_UE_KEEP:-}"; [ -z "${BOOT_OFFSET:-}" ] || gp_sweep_recovery "$GK_BP" "${GK_UE_KEEP_REC:-}"; } |
+        while read -r _sw; do log "removed from the boot partition: $_sw"; done
 }
 
 # gk_ue_clear_trial: the trial and a trial request out of the loader record (cancel,
@@ -1895,10 +1929,10 @@ gk_main() {
     # a signal ends the run by its EXIT trap, so the FAT area is unmounted
     [ -z "${BOOT_OFFSET:-}" ] || trap 'exit 1' TERM INT HUP
     case "$_cmd:$#" in
-    bootarea:*)
+    bootarea:*|recovery:*)
         # shellcheck source=glassine-bootarea.sh
         . "${GLASSINE_BI_LIB:-/usr/lib/glassine-boot}/glassine-bootarea.sh" || die "cannot read glassine-bootarea.sh"
-        gk_area "$@" ;;
+        if [ "$_cmd" = bootarea ]; then gk_area "$@"; else gk_recovery "$@"; fi ;;
     install:*) gk_install "$@" ;;
     status:0) gk_status ;;
     kernels:0) gk_kernels ;;
