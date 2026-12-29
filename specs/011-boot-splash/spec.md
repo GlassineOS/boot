@@ -152,6 +152,11 @@ and an override that says to leave the screen,
   earliest stage shows a picture made for another mode as FR-008 says: not at all.
 - **FR-028** A setting of the system turns the picture off; then the hibernate writes
   no override.
+- **FR-028a** On a bistable display, the same setting can say that the screen stays: the
+  override the hibernate writes is then the instruction to leave the screen (FR-014), and
+  no picture is taken. The display holds the session's last picture through the power-off
+  and the resume, and the resumed system goes on from it. FR-025 to FR-027 apply to it as
+  to a picture.
 
 ### Keeping the picture on screen
 
