@@ -45,7 +45,7 @@
 set -u
 BOARD=${GLASSINE_BI_BOARD:-/etc/glassine-bootimg/board.conf}
 GBLIB=${GLASSINE_BI_LIB:-/usr/lib/glassine-boot}
-HANDOFF='' BOOT_FORM='' BOOT_PART=glassine-boot
+HANDOFF='' BOOT_FORM='' BOOT_PART=glassine-boot BOOT_OFFSET=''
 # shellcheck source=/dev/null
 [ -r "$BOARD" ] && . "$BOARD"
 # after board.conf: its CMDLINE is the set's base command line, not this file
@@ -95,9 +95,15 @@ uefi)
         dev=$GLASSINE_BI_BOOTPART_DIR
     else
         dev=$(gp_boot_dev "$CMDLINE" "$BOOT_PART") || { say "no splash store: the boot partition: $dev"; exit 3; }
-        b=$(dd if="$dev" bs=512 count=1 2>/dev/null | od -An -v -tx1 -j 510 -N 2 | tr -d ' \n')
-        t=$(dd if="$dev" bs=512 count=1 2>/dev/null | tail -c +55 | head -c 3)
-        t2=$(dd if="$dev" bs=512 count=1 2>/dev/null | tail -c +83 | head -c 5)
+        # the FAT boot sector: at the partition's start, or at the area's (BOOT_OFFSET)
+        at=0
+        if [ -n "$BOOT_OFFSET" ]; then
+            gp_offset_ok "$dev" "$BOOT_OFFSET" || { say "no splash store: $GP_WHY"; exit 3; }
+            at=$((BOOT_OFFSET / 512))
+        fi
+        b=$(dd if="$dev" bs=512 skip=$at count=1 2>/dev/null | od -An -v -tx1 -j 510 -N 2 | tr -d ' \n')
+        t=$(dd if="$dev" bs=512 skip=$at count=1 2>/dev/null | tail -c +55 | head -c 3)
+        t2=$(dd if="$dev" bs=512 skip=$at count=1 2>/dev/null | tail -c +83 | head -c 5)
         [ "$b" = 55aa ] && { [ "$t2" = FAT32 ] || [ "$t" = FAT ]; } || { say "no splash store: $dev holds no FAT file system"; exit 3; }
     fi
     ;;

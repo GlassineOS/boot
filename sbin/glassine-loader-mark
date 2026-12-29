@@ -143,7 +143,7 @@ LOADER_DIR=${GLASSINE_LOADER_DIR:-/usr/share/glassine/loader}
 OTHER_MIN='0 5 5'
 # shellcheck source=/dev/null
 [ -r "$CONF" ] && . "$CONF"
-HANDOFF='' BOOT_FORM='' BOOT_PART=glassine-boot LOADER_DISPLAY='' LOADER_TOUCH='' LOADER_PARENT_CMDLINE='' LOADER_PARENT_SETS='' LOADER_OTHER=''
+HANDOFF='' BOOT_FORM='' BOOT_PART=glassine-boot BOOT_OFFSET='' LOADER_DISPLAY='' LOADER_TOUCH='' LOADER_PARENT_CMDLINE='' LOADER_PARENT_SETS='' LOADER_OTHER=''
 # shellcheck source=/dev/null
 [ -r "$BOARD" ] && . "$BOARD"
 # after board.conf: its CMDLINE is the set's base command line, not this file
@@ -292,6 +292,7 @@ fi
 
 rc=0
 trap 'gp_close >/dev/null 2>&1; gp_clean; rm -f "${DL:-}"' EXIT
+[ -z "$BOOT_OFFSET" ] || trap 'exit 1' TERM INT HUP
 gp_open "$kind" "$CMDLINE" "$BOOT_PART" "$MNT" || { say "$GP_WHY: nothing written"; exit 1; }
 if ! gp_in_use "$GP_DIR"; then
     say "$GP_WHY: nothing written"

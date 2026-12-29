@@ -53,6 +53,20 @@ ok "CMDLINE=\"<text>\" and CMDLINE=<word> read" "[ \"\$(bc 'CMDLINE=\"a b\"')\" 
 ok "CMDLINE with a \$, a quote, two lines or none: refused" "! bc 'CMDLINE=\"a \$b\"' && ! bc \"CMDLINE='a'\" && ! bc 'CMDLINE=\"a\" x' && ! bc 'X=1' && ! { printf 'CMDLINE=a\nCMDLINE=b\n' > $W/bc.conf; gp_board_cmdline $W/bc.conf 2>/dev/null; }"
 ok "a base holding an own key, or not single-spaced: refused" "! gp_base_ok 'quiet glassine.img=1' 2>/dev/null && ! gp_base_ok 'a  b' 2>/dev/null && gp_base_ok 'panic=10 loglevel=4'"
 
+# a set's device tree, and glassine.boot= (docs/boot-partition.md, "A FAT area behind a base layer")
+gp_set_rec $W/set.nodtb 1abb421e678cbd3b 6.18.63-0-lts $KS 12345678 $IS 34567890 \
+    "$(sed -n 's/^cmdline=//p' $D/golden/set.rec)" 0123456789ab@00000000deadbeef '' ''
+ok "no dtb: set.rec and the id byte for byte as before" "cmp -s $W/set.nodtb $D/golden/set.rec && [ \"\$(gp_set_id $KS $IS 'console=ttyS0 quiet' '')\" = 1abb421e678cbd3b ] && [ \"\$(gp_set_id $KS $IS 'console=ttyS0 quiet' $KS)\" != 1abb421e678cbd3b ]"
+DS=$W/dtbset; DI=$(gp_set_id $KS $IS q $KS); mkdir -p $DS/glassine/sets/$DI
+printf kernel > $DS/glassine/sets/$DI/vmlinuz; printf initrd > $DS/glassine/sets/$DI/initrd; printf kernel > $DS/glassine/sets/$DI/dtb
+gp_set_rec $DS/glassine/sets/$DI/set.rec $DI 1 $KS 6 $IS 6 "glassine.system=a glassine.userdata=b glassine.img=$DI" x $KS 6
+ok "a set with a dtb checks, by both readers" "gp_set_check $DS $DI \$(sha $DS/glassine/sets/$DI/set.rec) && $M set-ok $DS $DI \$(sha $DS/glassine/sets/$DI/set.rec)"
+printf kerneL > $DS/glassine/sets/$DI/dtb
+ok "a dtb that doesn't match its sum: the set doesn't check" "! gp_set_check $DS $DI \$(sha $DS/glassine/sets/$DI/set.rec) && ! $M set-ok $DS $DI \$(sha $DS/glassine/sets/$DI/set.rec) 2>/dev/null"
+sed '/^dtb_size=/d;$d' $DS/glassine/sets/$DI/set.rec > $W/one; { cat $W/one; echo "check=$(sha $W/one)"; } > $DS/glassine/sets/$DI/set.rec
+ok "one dtb key without the other: the set doesn't check" "! gp_set_check $DS $DI \$(sha $DS/glassine/sets/$DI/set.rec) && echo \"\$GP_WHY\" | grep -q 'not both there'"
+ok "a base command line's glassine.boot=: only one PARTUUID=<id>" "gp_base_ok 'a glassine.boot=PARTUUID=5117a1e5-02' && ! gp_base_ok 'glassine.boot=/dev/x' 2>/dev/null && ! gp_base_ok 'glassine.boot=PARTUUID=zz' 2>/dev/null && ! gp_base_ok 'glassine.boot=PARTUUID=5117a1e5-02 glassine.boot=PARTUUID=5117a1e5-02' 2>/dev/null"
+
 # one write: to the other slot, seq + 1, the other keys kept in their order
 cp $BP/glassine/loader.a $W/a0
 ok "a write: slot b, seq 2, the loader reads it" "gp_write $BP trial=0123456789abcdef trial_rec=x newkey=1 && [ \"\$($M in-use $BP | head -n 1)\" = 'b 2 1' ] && [ \"\$($M get $BP trial)\" = 0123456789abcdef ] && [ \"\$($M get $BP newkey)\" = 1 ]"

@@ -166,7 +166,10 @@ gk_handoff() {
     bootpart-test) [ -z "$GK_DEVWHY" ] || die "$GK_DEVWHY" ;;
     '') die "kernel updates are paused on this board (no HANDOFF in $BOARD)" ;;
     blocklist) gk_bl_handoff; return 0 ;;
-    uefi) return 0 ;;
+    uefi)
+        ! gp_second "$CMDLINE" "$BOOT_PART" ||
+            die "this start came from the second boot partition (glassine.boot=): kernel changes wait for a start from the first"
+        return 0 ;;
     *) die "unknown HANDOFF '$HANDOFF' in $BOARD" ;;
     esac
     [ -n "$TESTDEV" ] && [ -n "$DEFDEV" ] || die "no TEST_DEV/DEFAULT_DEV in $BOARD"
@@ -658,8 +661,24 @@ gk_ue_holds() {
 # gk_ue_setrec ID OUT: ID's set.rec, made again from its manifest
 gk_ue_setrec() {
     gp_set_rec "$2" "$1" "$(man "$1" release)" "$(man "$1" kernel_sha256)" "$(man "$1" kernel_size)" \
-        "$(man "$1" sha256)" "$(man "$1" size)" "$(man "$1" cmdline)" "$(man "$1" initramfs)"
+        "$(man "$1" sha256)" "$(man "$1" size)" "$(man "$1" cmdline)" "$(man "$1" initramfs)" \
+        "$(man "$1" dtb_sha256)" "$(man "$1" dtb_size)"
 }
+
+# gk_ue_kfile REL: the kernel a set starts: modules/REL/vmlinuz, or, on a board with a
+# device tree (DEVICE), a 32-bit zImage that is an EFI stub (it starts "MZ")
+gk_ue_kfile() {
+    _kd=$SYS/modules/$1
+    if [ -e "$_kd/vmlinuz" ] || [ -z "$DEVICE" ] || [ "$(gs_kv "$_kd/kernel.manifest" image)" != zImage ]; then echo "$_kd/vmlinuz"
+    else echo "$_kd/zImage"
+    fi
+}
+gk_ue_stub() { [ "$(head -c 2 "$1" 2>/dev/null)" = MZ ]; }
+
+# gk_ue_is_set ID: ID's record is a kernel set's (not a boot image packed before the
+# board moved to HANDOFF=uefi)
+gk_ue_is_set() { [ -n "$(man "$1" set_rec)" ]; }
+gk_ue_unseeded() { [ -z "$(k current_img)" ] || ! gk_ue_is_set "$(k current_img)"; }
 
 # gk_ue_put_set ID: ID's set in glassine/sets/ID on the boot partition, from the
 # system partition (vmlinuz from modules/<release>/, the initrd from
@@ -669,8 +688,13 @@ gk_ue_setrec() {
 # left of it.
 gk_ue_put_set() {
     gk_ue_set_ok "$1" && return 0
-    _pk=$SYS/modules/$(man "$1" release)/vmlinuz
+    _pk=$(gk_ue_kfile "$(man "$1" release)")
     gk_img_ok "$1" || { GP_WHY="$BI/$1.img is gone or damaged"; return 1; }
+    _pdt=$(man "$1" dtb_sha256) _pdz=0
+    if [ -n "$_pdt" ]; then
+        [ -r "$BI/$1.dtb" ] && [ "$(gk_sha "$BI/$1.dtb")" = "$_pdt" ] || { GP_WHY="$BI/$1.dtb is gone or damaged"; return 1; }
+        _pdz=$(man "$1" dtb_size)
+    fi
     [ -r "$_pk" ] && [ "$(gk_sha "$_pk")" = "$(man "$1" kernel_sha256)" ] ||
         { GP_WHY="$_pk is gone or isn't the kernel of set $1"; return 1; }
     _ps=$TMP/glassine-bootimg.setrec.$$
@@ -678,11 +702,14 @@ gk_ue_put_set() {
         { rm -f "$_ps"; GP_WHY="set.rec of $1 can't be made again from its manifest"; return 1; }
     _pd=${GK_BP:?}/glassine/sets/${1:?}
     rm -rf "${_pd:?}"
-    _need=$(( ($(man "$1" kernel_size) + $(man "$1" size) + $(wc -c < "$_ps")) / 1024 + 64 ))
-    _free=$(df -Pk "$GK_BP" | awk 'NR == 2 { print $4 }')
+    _need=$(( ($(man "$1" kernel_size) + $(man "$1" size) + _pdz + $(wc -c < "$_ps")) / 1024 + 64 ))
+    # a FAT area behind a base layer holds two sets, not three
+    [ -z "${BOOT_OFFSET:-}" ] || gk_ue_room "$1" "$_need"
+    _free=$(gk_ue_free)
     [ -n "$_free" ] && [ "$_free" -ge "$_need" ] ||
         { rm -f "$_ps"; GP_WHY="the boot partition has ${_free:-?} KiB free, set $1 needs $_need KiB"; return 1; }
-    if mkdir -p "$_pd" && gp_put "$_pk" "$_pd/vmlinuz" && gp_put "$BI/$1.img" "$_pd/initrd" && gp_put "$_ps" "$_pd/set.rec" &&
+    if mkdir -p "$_pd" && gp_put "$_pk" "$_pd/vmlinuz" && gp_put "$BI/$1.img" "$_pd/initrd" &&
+        { [ -z "$_pdt" ] || gp_put "$BI/$1.dtb" "$_pd/dtb"; } && gp_put "$_ps" "$_pd/set.rec" &&
         gk_ue_set_ok "$1"; then
         rm -f "$_ps"; sync
         log "set $1 written to the boot partition"
@@ -690,6 +717,38 @@ gk_ue_put_set() {
     fi
     rm -f "$_ps"; rm -rf "${_pd:?}"; sync
     return 1
+}
+
+gk_ue_free() { df -Pk "$GK_BP" | awk 'NR == 2 { print $4 }'; }
+
+# gk_ue_room ID NEED: room for set ID (NEED KiB) in the area (docs/boot-partition.md,
+# "Room"): first what no slot names is removed; then, only where that makes enough,
+# the trial set and then the previous set are taken out of the record (written twice,
+# so neither slot names them) and removed. The default set and ID are never touched.
+# Says nothing; the caller checks the free space.
+gk_ue_room() {
+    [ "$(gk_ue_free)" -lt "$2" ] || return 0
+    gp_in_use "$GK_BP" || return 0
+    gp_sweep "$GK_BP" "$1" | while read -r _sw; do log "removed from the boot partition: $_sw"; done
+    [ "$(gk_ue_free)" -lt "$2" ] || return 0
+    _rd=$(gp_get "$GP_REC" default) _rt=$(gp_get "$GP_REC" trial) _rp=$(gp_get "$GP_REC" previous)
+    _rg=$(gk_ue_free)
+    for _rv in "$_rt" "$_rp"; do
+        [ -n "$_rv" ] && [ "$_rv" != "$1" ] && [ "$_rv" != "$_rd" ] && [ -d "$GK_BP/glassine/sets/$_rv" ] || continue
+        _rg=$((_rg + $(du -sk "$GK_BP/glassine/sets/$_rv" | cut -f1)))
+    done
+    [ "$_rg" -ge "$2" ] || return 0
+    _rq=''; [ "$(gp_get "$GP_REC" request)" != trial ] || _rq=request=
+    if [ -n "$_rt" ] && [ "$_rt" != "$1" ]; then
+        log "no room for set $1: the trial set $_rt is taken out"
+        # shellcheck disable=SC2086  # one KEY= word or none
+        GK_UE_KEEP=$1 gk_ue_settle trial= trial_rec= $_rq || return 0
+        [ "$(gk_ue_free)" -lt "$2" ] || return 0
+    fi
+    if [ -n "$_rp" ] && [ "$_rp" != "$1" ]; then
+        log "no room for set $1: the previous set $_rp is taken out"
+        GK_UE_KEEP=$1 gk_ue_settle previous= previous_rec= || return 0
+    fi
 }
 
 # gk_ue_settle [KEY=VALUE...]: the loader record written with the changes, then
@@ -740,7 +799,7 @@ gk_ue_write_default() {
     for _a in "$@"; do _undo="$_undo ${_a%%=*}=$(k "${_a%%=*}")"; done
     gk_ue_mount || { log "$_wop: the boot partition can't be mounted; nothing written"; return 1; }
     gk_ue_in_use "$_wop"
-    [ -n "$(k current_img)" ] || gk_ue_seed
+    ! gk_ue_unseeded || gk_ue_seed
     echo "$_wid" > "$GK_STARTED" || die "cannot write $GK_STARTED"
     kset "writing=$_wid" "writing_op=$_wop" "$@"
     log "$_wop: set $_wid becomes the default in the loader record"
@@ -755,6 +814,9 @@ gk_ue_write_default() {
 # gk_ue_kver FILE REL: an x86 boot image's kernel version string starts with REL
 # (an image of another architecture has none to read: passes)
 gk_ue_kver() {
+    if gk_is_zimage "$1" && [ -r "$PACK" ] && command -v python3 >/dev/null 2>&1; then
+        [ "$(python3 "$PACK" --release "$1" 2>/dev/null)" = "$2" ]; return
+    fi
     [ "$(dd if="$1" bs=1 skip=514 count=4 2>/dev/null)" = HdrS ] || return 0
     _kv=$(od -An -tu2 -j 526 -N 2 "$1" | tr -d ' ')
     [ -n "$_kv" ] || return 1
@@ -779,11 +841,25 @@ gk_ue_seed() {
         [ "$(gk_sha "$_st.tmp")" = "$(gp_get "$_sf" initrd_sha256)" ] && mv -f "$_st.tmp" "$_st"; }; then
         rm -f "$_st.tmp"; log "seed: cannot copy the default set's initrd"; return 0
     fi
-    printf 'format=1\nid=%s\nrelease=%s\nsize=%s\nsha256=%s\nstaged=%s\nreason=\nseeded=1\ndevice=\nkernel=%s\ndtb=\ninitramfs=%s\ncmdline=%s\nboard=\nkernel_sha256=%s\nkernel_size=%s\nset_rec=%s\n' \
-        "$_sd" "$_sr" "$_sz" "$(gp_get "$_sf" initrd_sha256)" "$(gk_utc)" "$_sr" "$(gp_get "$_sf" initramfs)" \
-        "$(gp_get "$_sf" cmdline)" "$(gp_get "$_sf" kernel_sha256)" "$(gp_get "$_sf" kernel_size)" "$_sdr" |
-        gs_write "$BI/$_sd.manifest" || { rm -f "$_st"; log "seed: cannot write $BI/$_sd.manifest"; return 0; }
-    if [ -n "$_cur" ]; then kset "current_img=$_sd"; else kset "current_img=$_sd" "current=$_sr"; fi
+    _sdh=$(gp_get "$_sf" dtb_sha256) _sdn=''
+    if [ -n "$_sdh" ]; then
+        _sdz=$(gp_get "$_sf" dtb_size)
+        if ! { gp_read "$GK_BP/glassine/sets/$_sd/dtb" "$_sdz" > "$BI/$_sd.dtb.tmp" &&
+            [ "$(gk_sha "$BI/$_sd.dtb.tmp")" = "$_sdh" ] && mv -f "$BI/$_sd.dtb.tmp" "$BI/$_sd.dtb"; }; then
+            rm -f "$BI/$_sd.dtb.tmp" "$_st"; log "seed: cannot copy the default set's dtb"; return 0
+        fi
+        [ -z "$DEVICE" ] || _sdn=$DEVICE@$(echo "$_sdh" | cut -c1-16)
+    fi
+    {
+        printf 'format=1\nid=%s\nrelease=%s\nsize=%s\nsha256=%s\nstaged=%s\nreason=\nseeded=1\ndevice=%s\nkernel=%s\ndtb=%s\ninitramfs=%s\ncmdline=%s\nboard=\nkernel_sha256=%s\nkernel_size=%s\nset_rec=%s\n' \
+            "$_sd" "$_sr" "$_sz" "$(gp_get "$_sf" initrd_sha256)" "$(gk_utc)" "${_sdn%@*}" "$_sr" "$_sdn" "$(gp_get "$_sf" initramfs)" \
+            "$(gp_get "$_sf" cmdline)" "$(gp_get "$_sf" kernel_sha256)" "$(gp_get "$_sf" kernel_size)" "$_sdr"
+        [ -z "$_sdh" ] || printf 'dtb_sha256=%s\ndtb_size=%s\n' "$_sdh" "$_sdz"
+    } | gs_write "$BI/$_sd.manifest" || { rm -f "$_st"; log "seed: cannot write $BI/$_sd.manifest"; return 0; }
+    # a board that moved to HANDOFF=uefi: the images packed for its slots can't be
+    # written as sets, so there is no previous kernel until the next accept
+    if [ -n "$(k current_img)" ]; then kset "current_img=$_sd" "current=$_sr" previous= previous_img=
+    elif [ -n "$_cur" ]; then kset "current_img=$_sd"; else kset "current_img=$_sd" "current=$_sr"; fi
     log "seed: the default set $_sd (release $_sr) recorded as the current one (seeded=1)"
 }
 
@@ -797,8 +873,10 @@ gk_ue_install() {
     _e=$(gp_base_ok "$_base" 2>&1) || die "install $_rel: $_e"
     _su=$(gk_cmdpart glassine.system) && _uu=$(gk_cmdpart glassine.userdata) ||
         die "install $_rel: this boot's command line doesn't name the system partition and userdata by their identities (glassine.system=PARTUUID=, glassine.userdata=PARTUUID=); a kernel set needs them"
-    _kf=$_md/vmlinuz
+    _kf=$(gk_ue_kfile "$_rel")
     gk_ue_kver "$_kf" "$_rel" || die "install $_rel: $_kf is not kernel release $_rel"
+    _dh='' _dz=''
+    [ -z "$_dtb" ] || { _df=$SYS/boot/dtb/$_dtb.dtb; _dh=$(gk_sha "$_df") _dz=$(stat -c %s "$_df"); }
     _img=$(mktemp "$TMP/glassine-bootimg.XXXXXX") || die "mktemp in $TMP failed"
     _bmo=$_img.modules
     _o=$(sh "$GK_BOOTMODS" "$_md" "$_bmo" 2>&1) ||
@@ -806,14 +884,16 @@ gk_ue_install() {
     gp_assemble "$_img" "$BOARD" "$_irf" "$_md/microcode" "$_bmo" || { rm -f "$_img" "$_bmo"; die "install $_rel: the initrd could not be assembled"; }
     rm -f "$_bmo"
     _ks=$(gk_sha "$_kf") _kz=$(stat -c %s "$_kf") _sha=$(gk_sha "$_img") _size=$(stat -c %s "$_img")
-    _id=$(gp_set_id "$_ks" "$_sha" "$_base")
+    _id=$(gp_set_id "$_ks" "$_sha" "$_base" "$_dh")
     _cmd="$_base glassine.system=PARTUUID=$_su glassine.userdata=PARTUUID=$_uu glassine.img=$_id"
     [ ${#_cmd} -le "$GP_CMDLINE_MAX" ] || { rm -f "$_img"; die "install $_rel: the command line would be ${#_cmd} bytes, more than $GP_CMDLINE_MAX"; }
     [ "$_id" != "$(k current_img)" ] || { rm -f "$_img"; die "install $_rel: set $_id is the current one already"; }
     _sr=$TMP/glassine-bootimg.setrec.$$
-    gp_set_rec "$_sr" "$_id" "$_rel" "$_ks" "$_kz" "$_sha" "$_size" "$_cmd" "$_ird" || { rm -f "$_img" "$_sr"; die "install $_rel: cannot make set.rec"; }
-    _mx="kernel_sha256=$_ks kernel_size=$_kz set_rec=$(gk_sha "$_sr")"
+    gp_set_rec "$_sr" "$_id" "$_rel" "$_ks" "$_kz" "$_sha" "$_size" "$_cmd" "$_ird" "$_dh" "$_dz" || { rm -f "$_img" "$_sr"; die "install $_rel: cannot make set.rec"; }
+    _mx="kernel_sha256=$_ks kernel_size=$_kz set_rec=$(gk_sha "$_sr")${_dh:+ dtb_sha256=$_dh dtb_size=$_dz}"
     rm -f "$_sr"
+    [ -z "$_dh" ] || { cp "$_df" "$BI/$_id.dtb.tmp" && sync && mv -f "$BI/$_id.dtb.tmp" "$BI/$_id.dtb"; } ||
+        { rm -f "$_img" "${BI:?}/${_id:?}.dtb.tmp"; die "install $_rel: cannot write $BI/$_id.dtb"; }
     mv -f "$_img" "$BI/$_id.img.tmp" && sync && mv -f "$BI/$_id.img.tmp" "$BI/$_id.img" && sync ||
         { rm -f "$_img" "${BI:?}/${_id:?}.img.tmp"; die "install $_rel: cannot write $BI/$_id.img"; }
     gk_manifest
@@ -847,9 +927,9 @@ gk_ue_install() {
 gk_prune() {
     _keep=" $(k current_img) $(k previous_img) $(k writing) "
     [ "$HANDOFF" = blocklist ] || _keep="$_keep$(k candidate_img) $(k failed_img) "
-    for _f in "$BI"/*.img; do
+    for _f in "$BI"/*.img "$BI"/*.dtb; do
         [ -e "$_f" ] || continue
-        _i=${_f##*/}; _i=${_i%.img}
+        _i=${_f##*/}; _i=${_i%.*}
         case "$_keep" in *" $_i "*) ;; *) rm -f "$_f" && log "removed the unused image $_i" ;; esac
     done
     [ "$HANDOFF" = blocklist ] || return 0
@@ -994,6 +1074,41 @@ gk_seed_clash() {
 }
 
 # --- commands ------------------------------------------------------------------
+# gk_ue_image CMD REL: modules/REL holds a kernel a set can start
+gk_ue_image() {
+    _ui=$SYS/modules/$2 _uk=$(gk_ue_kfile "$2")
+    _um=$(gs_kv "$_ui/kernel.manifest" image)
+    [ "$_um" = vmlinuz ] || { [ -n "$DEVICE" ] && [ "$_um" = zImage ] && gk_ue_stub "$_uk"; } ||
+        die "$1: its image is ${_um:-Image.gz}; this hand-off kind (uefi) starts an EFI stub (vmlinuz) only"
+    [ -r "$_uk" ] || die "$1: $_ui has no ${_um}"
+}
+
+# gk_dtb_ok CMD DEVICE@ID: a device tree of this board in boot/dtb/
+gk_dtb_ok() {
+    case "$2" in *@*) ;; *) die "$1: --dtb takes DEVICE@ID" ;; esac
+    # DEVICE@ID: a device name (not starting with a dot), then a hex id
+    case "${2%@*}" in ''|.*|*[!A-Za-z0-9._+-]*) die "$1: bad device tree name '$2' (DEVICE@ID)" ;; esac
+    case "${2##*@}" in ''|*[!0-9a-f]*) die "$1: bad device tree name '$2' (DEVICE@ID)" ;; esac
+    [ -n "$DEVICE" ] || die "$1: no DEVICE in $BOARD (it names the device trees this board boots)"
+    [ "${2%@*}" = "$DEVICE" ] || die "$1: device tree $2 is for another device than $DEVICE"
+    [ -r "$SYS/boot/dtb/$2.dtb" ] || die "$1: no $SYS/boot/dtb/$2.dtb"
+}
+
+# gk_rule1 CMD MODDIR COMMIT12@ID: the initramfs is there and the kernel provides
+# what it needs (rule 1 of "Which combinations boot", FR-006); sets _irf
+gk_rule1() {
+    case "$3" in *@*@*|@*|*@|*[!0-9a-f@]*|'') die "$1: bad initramfs name '$3' (COMMIT12@ID)" ;; esac
+    _irf=$SYS/boot/initramfs/$3.cpio.gz _irm=$SYS/boot/initramfs/$3.manifest
+    [ -r "$_irf" ] || die "$1: no $_irf"
+    [ -r "$_irm" ] || die "$1: no $_irm (rule 1 can't be checked)"
+    gk_record_ok "$_irm"
+    _prov=" $(gs_kv "$2/kernel.manifest" provides) " _miss=''
+    for _n in $(gs_kv "$_irm" needs); do
+        case "$_prov" in *" $_n "*) ;; *) _miss="$_miss $_n" ;; esac
+    done
+    [ -z "$_miss" ] || die "$1: the kernel doesn't provide what initramfs $3 needs:$_miss"
+}
+
 gk_install() {
     _rel='' _dtb='' _ird='' _mx=''
     while [ $# -gt 0 ]; do
@@ -1011,7 +1126,7 @@ gk_install() {
     [ -z "$(k writing)" ] || die "install $_rel: a write of the default slot is unfinished (image $(k writing)); nothing installed"
     # uefi, no current_img yet (the first install after the installer's): the
     # installer's default set recorded first, so its initramfs is the default one
-    if [ "$HANDOFF" = uefi ] && [ -z "$(k current_img)" ]; then
+    if [ "$HANDOFF" = uefi ] && gk_ue_unseeded; then
         gk_ue_mount || die "install $_rel: the boot partition can't be mounted; nothing installed"
         gk_ue_in_use "install $_rel"
         gk_ue_seed
@@ -1023,9 +1138,9 @@ gk_install() {
     # bootpart-test also a 32-bit ARM zImage (specs/016 FR-006; FR-018 of 004)
     _kim=$(gs_kv "$_md/kernel.manifest" image)
     if [ "$HANDOFF" = uefi ]; then
-        [ "$_kim" = vmlinuz ] || die "install $_rel: its image is ${_kim:-Image.gz}; this hand-off kind (uefi) starts an EFI stub (vmlinuz) only"
-        [ -r "$_md/vmlinuz" ] || die "install $_rel: $_md has no vmlinuz"
-        [ -z "$_dtb" ] || die "install $_rel: --dtb: a kernel set has no device tree"
+        gk_ue_image "install $_rel" "$_rel"
+        # a device tree only on a board that has one (DEVICE); a PC's sets have none
+        [ -z "$_dtb" ] || [ -n "$DEVICE" ] || die "install $_rel: --dtb: a kernel set has no device tree"
     else
         case $HANDOFF:${_kim:-Image.gz} in
         *:Image.gz|bootpart-test:zImage) ;;
@@ -1053,20 +1168,14 @@ gk_install() {
     # the device tree and the initramfs (FR-005)
     # no --dtb: the tree of the running image (the device's update names a new one)
     _cimg=$(k current_img)
-    if [ "$HANDOFF" = uefi ]; then :
+    if [ "$HANDOFF" = uefi ]; then
+        [ -n "$_dtb" ] || [ -z "$DEVICE" ] || [ -z "$_cimg" ] || _dtb=$(man "$_cimg" dtb)
+        [ -z "$_dtb" ] || gk_dtb_ok "install $_rel" "$_dtb"
     elif [ -z "$_dtb" ]; then
         [ -z "$_cimg" ] || _dtb=$(man "$_cimg" dtb)
         [ -n "$_dtb" ] || die "install $_rel: the current image names no device tree; name one with --dtb DEVICE@ID"
     fi
-    if [ "$HANDOFF" != uefi ]; then
-    case "$_dtb" in *@*) ;; *) die "install $_rel: --dtb takes DEVICE@ID" ;; esac
-    # DEVICE@ID: a device name (not starting with a dot), then a hex id
-    case "${_dtb%@*}" in ''|.*|*[!A-Za-z0-9._+-]*) die "install $_rel: bad device tree name '$_dtb' (DEVICE@ID)" ;; esac
-    case "${_dtb##*@}" in ''|*[!0-9a-f]*) die "install $_rel: bad device tree name '$_dtb' (DEVICE@ID)" ;; esac
-    [ -n "$DEVICE" ] || die "install $_rel: no DEVICE in $BOARD (it names the device trees this board boots)"
-    [ "${_dtb%@*}" = "$DEVICE" ] || die "install $_rel: device tree $_dtb is for another device than $DEVICE"
-    [ -r "$SYS/boot/dtb/$_dtb.dtb" ] || die "install $_rel: no $SYS/boot/dtb/$_dtb.dtb"
-    fi
+    [ "$HANDOFF" = uefi ] || gk_dtb_ok "install $_rel" "$_dtb"
     if [ -z "$_ird" ]; then
         [ -z "$_cimg" ] || _ird=$(man "$_cimg" initramfs)
         [ -n "$_ird" ] || die "install $_rel: the current image names no initramfs; name one with --initramfs COMMIT12@ID"
@@ -1074,15 +1183,7 @@ gk_install() {
     # COMMIT12@ID: hex, then a hex id (a bare hex commit: a record from before the id)
     case "$_ird" in *@*@*|@*|*@|*[!0-9a-f@]*|'') die "install $_rel: bad initramfs name '$_ird' (COMMIT12@ID)" ;; esac
     _irf=$SYS/boot/initramfs/$_ird.cpio.gz _irm=$SYS/boot/initramfs/$_ird.manifest
-    [ -r "$_irf" ] || die "install $_rel: no $_irf"
-    # rule 1 of "Which combinations boot" (FR-006)
-    [ -r "$_irm" ] || die "install $_rel: no $_irm (rule 1 can't be checked)"
-    gk_record_ok "$_irm"
-    _prov=" $(gs_kv "$_md/kernel.manifest" provides) " _miss=''
-    for _n in $(gs_kv "$_irm" needs); do
-        case "$_prov" in *" $_n "*) ;; *) _miss="$_miss $_n" ;; esac
-    done
-    [ -z "$_miss" ] || die "install $_rel: the kernel doesn't provide what initramfs $_ird needs:$_miss"
+    gk_rule1 "install $_rel" "$_md" "$_ird"
     # the kernel covers the deployments that boot next: the current one and a staged
     # one (docs/kernel-artifacts.md, "Which combinations boot"); `previous` never
     # blocks an update. A deployment whose base can't be read here (its meta is on
@@ -1741,8 +1842,23 @@ gk_deferred() {
     exit "$_rc"
 }
 
+# gk_ue_convert: a board that moved to a FAT area (BOOT_OFFSET) still names a packed
+# boot image as its current one. The first start of the record's default set records
+# that set instead (gk_ue_seed): without it hibernation is refused and there is
+# nothing to roll back to.
+gk_ue_convert() {
+    [ "$HANDOFF" = uefi ] && [ -n "${BOOT_OFFSET:-}" ] && [ -n "$(k current_img)" ] && gk_ue_unseeded || return 0
+    ! gp_second "$CMDLINE" "$BOOT_PART" || return 0
+    gk_open rw
+    [ -z "$(k writing)$(k candidate_img)" ] || return 0
+    gk_ue_mount ro && gp_in_use "$GK_BP" || { log "promote: the loader record can't be read (${GP_WHY:-not mounted}): the current image stays as recorded"; return 0; }
+    [ "$(gp_get "$GP_REC" default)" != "$(run_id)" ] || gk_ue_seed
+    gk_ue_umount
+}
+
 gk_promote() {
     gk_open         # nothing to do (most boots): no lock, nothing written
+    gk_ue_convert
     _srec=''
     if [ "$HANDOFF" = blocklist ]; then     # FR-010: read only, ash only
         _srec=$(gk_bl_id "$DEFDEV" 2>/dev/null) || _srec=''
@@ -1770,9 +1886,15 @@ gk_usage() {
 
 gk_main() {
     # only what this run made: a read-only one can end while another writes a slot
-    trap 'rm -f "$TMP/glassine-bootimg.ram.$$"; [ -z "$GK_WRITES" ] || rm -f "$TMP/glassine-bootimg.writing"; gk_ue_umount; { [ "$HANDOFF" != uefi ] && [ "$HANDOFF" != blocklist ]; } || gp_clean' EXIT
+    trap 'rm -f "$TMP/glassine-bootimg.ram.$$"; [ -z "$GK_WRITES" ] || rm -f "$TMP/glassine-bootimg.writing"; gk_ue_umount; gp_loop_end 2>/dev/null; rm -f "$TMP"/glassine-bootimg.area.$$.*; { [ "$HANDOFF" != uefi ] && [ "$HANDOFF" != blocklist ]; } || gp_clean' EXIT
     _cmd=${1:-}; [ $# -gt 0 ] && shift
+    # a signal ends the run by its EXIT trap, so the FAT area is unmounted
+    [ -z "${BOOT_OFFSET:-}" ] || trap 'exit 1' TERM INT HUP
     case "$_cmd:$#" in
+    bootarea:*)
+        # shellcheck source=glassine-bootarea.sh
+        . "${GLASSINE_BI_LIB:-/usr/lib/glassine-boot}/glassine-bootarea.sh" || die "cannot read glassine-bootarea.sh"
+        gk_area "$@" ;;
     install:*) gk_install "$@" ;;
     status:0) gk_status ;;
     kernels:0) gk_kernels ;;

@@ -119,7 +119,8 @@ define (the records, a kernel set, the image format) are the same in the raw for
 ## A FAT area behind a base layer
 
 For a device whose own bootloader starts a boot image from a numbered partition and has no
-UEFI ([specs/018](../specs/018-loader-below-uefi/spec.md)). Status: agreed design, not built.
+UEFI ([specs/018](../specs/018-loader-below-uefi/spec.md)). Status: the running system's side is built and host-tested (`test/bootarea`); the base layer
+and the loader are not part of this repository, and nothing has run on a device.
 
 The boot partition holds two things: at its start the **base image**, a boot image in the
 maker's format with the base layer (U-Boot) as its kernel and the loader as its ramdisk; from
@@ -143,25 +144,63 @@ nothing new. Both boot partitions of the device can hold the whole of it.
 
 `board.conf` of such a device: `HANDOFF=uefi`, `BOOT_PART=PARTUUID=<id>` (the first boot
 partition) and `BOOT_OFFSET=<bytes>` (a multiple of 4096, at least 1 MiB; empty: the whole
-partition, as on a PC). With `BOOT_OFFSET` set, the tools mount the area through a loop device.
+partition, as on a PC), with `DEVICE` for its device trees. With `BOOT_OFFSET` set, the tools
+mount the area through a loop device on the partition: the loop device is set to go away with
+the mount, and the partition is locked while it is mounted. The boot partition must be on the
+disk of the system partition that `glassine.system=PARTUUID=` names; it is never a whole disk,
+never the system, data or device partition, and never written before `WRITE_MIN_SECTOR`. The
+system needs the kernel's loop and vfat drivers, and `mkfs.vfat` of dosfstools to make an area
+(busybox's makes FAT32 only, which is wrong for a small area).
+
 The word `glassine.boot=PARTUUID=<id>` in a kernel set's base command line names another
 partition than `BOOT_PART` for a start from the second one; it must be on the disk of the
-system partition.
+system partition. The base command line holds it at most once and in that form only. The
+tools then read and write that partition's area. On such a start they change no kernel
+(`install`, `reboot-test`, `retry`, `accept`, `rollback` are refused, a deferred install waits)
+and `glassine-hibernate` refuses, since the device's next start is from the first partition.
 
 **The device tree of a set.** A set may hold a third file, `dtb`, with two keys in `set.rec`
 after `initrd_size`: `dtb_sha256` and `dtb_size`. The loader checks it like the other two files
 and hands it to the kernel as the EFI configuration table `EFI_DTB_TABLE_GUID`, in place of the
 firmware's. Both keys or neither; a set without them starts as before, byte for byte. The dtb's
 sha256 takes part in the set's id only when there is one: a fourth line in what is hashed.
+`glassine-bootimg install <release> --dtb <device>@<id>` takes the tree from `boot/dtb/`;
+without `--dtb` it takes the current set's. A board without `DEVICE` refuses `--dtb`. The tree
+is kept with the image record as `state/bootimg/<id>.dtb`, so the set can be written again.
+
+**The kernel.** On a board with `DEVICE`, a release whose record says `image=zImage` is taken
+too when the zImage is an EFI stub (it starts `MZ`); the set's file is still `vmlinuz`.
 
 **No keyboard.** The loader record's key `key_wait=0` (absent or anything else: as before) means
 that no key is waited for and no key line is shown. Written by whoever makes the record; every
 writer keeps it.
 
-**Room.** Two sets fit, not three. Where a new trial set doesn't fit beside the default and the
-previous one, `install` first takes the previous set out of the record (one write of the
-record), then removes its files, then writes the trial. The default set is never touched. If
-it doesn't fit then either, nothing more is written and the reason is said.
+**Room.** Two sets fit, not three. Before a set is written that doesn't fit, what no slot names
+is removed. If it still doesn't fit, the trial set (when it isn't the one being written) and
+then the previous set are taken out of the record (written twice, as "Before files are
+removed" says) and their files removed, but only when that makes enough room: else they stay
+and the reason is said. The default set is never touched. A cut between these steps leaves
+files no slot names, which the next writer removes.
+
+**Making the area.** Two commands of `glassine-bootimg`, both refused on a board without
+`BOOT_OFFSET`:
+
+- `bootarea make DEV|PARTUUID=<id> --set REL --dtb DEVICE@ID [--initramfs C@ID] [--key K=V]...`
+  makes a FAT16 file system (FAT32 from 512 MiB) labelled `GLASSINE` in the area, writes the set
+  of REL with the current image's initramfs (or `--initramfs`) and both slots of the loader
+  record (`seq=1`, the set as `default`, any `--key`), and reads everything back, again after a
+  remount. The set is written first, the slots last. For another partition than `BOOT_PART`
+  the set's base command line gets `glassine.boot=` for it. An area that holds a loader record
+  is left alone without `--force`. `state/kernel` isn't changed: the first healthy start of the
+  set records it (`glassine-bootimg promote`), which replaces the record of an image packed
+  for the board's old hand-off; until then there is no previous kernel.
+- `bootarea base DEV|PARTUUID=<id> IMAGE` writes the base image at the partition's start: an
+  Android boot image (header version 0) that ends below `BOOT_OFFSET`, its first 4096 bytes
+  written last, read back. The area isn't touched.
+
+Both write the default slot (`BOOT_PART`, `DEFAULT_DEV`, or the partition this start came from)
+only with `--default-slot`. An old boot image in that slot that is longer than `BOOT_OFFSET`
+can't start once `make` has run and until `base` has.
 
 ## Records
 
@@ -435,7 +474,8 @@ The file names are fixed, so the record names no paths.
 
 ### The id
 
-The id of a set is the first 16 hex digits of the sha256 of these three lines, each
+The id of a set is the first 16 hex digits of the sha256 of these three lines (four for a
+set with a device tree, see "A FAT area behind a base layer"), each
 ended by a newline: `kernel_sha256`'s value, `initrd_sha256`'s value (an empty line
 where there is no `initrd`), and the base command line. It is the value of
 `glassine.img=` on the set's command line and the id of its image record. A set's

@@ -82,7 +82,7 @@ if [ -n "$HELPERS" ]; then
         strip "$I/bin/$t"
     done
 fi
-for a in insmod watchdog ifconfig seq reboot head sed mount mountpoint flock stat chmod mv mktemp killall blockdev awk sha256sum find sort cut tail grep od cmp tr wc dd pivot_root switch_root readlink; do
+for a in insmod watchdog losetup ifconfig seq reboot head sed mount mountpoint flock stat chmod mv mktemp killall blockdev awk sha256sum find sort cut tail grep od cmp tr wc dd pivot_root switch_root readlink; do
     "$I/bin/busybox" --list | grep -qx "$a" || { echo "busybox.static lacks $a" >&2; exit 1; }
 done
 # run by the initramfs's own loader and libraries, without a chroot: a builder that

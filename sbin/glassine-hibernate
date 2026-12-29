@@ -115,6 +115,10 @@ ready() {
     if [ -n "$_dp" ] && _dd=$(gd_part_dev "$_dp") && gd_mounted_rw "$_dd" "$MOUNTS"; then
         die 3 "$_dp (the device seed's partition, $_dd) is mounted read-write"
     fi
+    # a start from the second boot partition: the device's next start is the first one
+    # shellcheck source=/dev/null
+    _bp=$( [ -r "$BOARD" ] && . "$BOARD" >/dev/null 2>&1; echo "${BOOT_PART:-}")
+    ! gp_second "$CMDLINE" "$_bp" || die 3 "this start came from the second boot partition: the resume would start another kernel set"
     booted=$(cat "$RUN_DIR/booted" 2>/dev/null)
     case $booted in
     '') die 3 "not a deployments boot ($RUN_DIR/booted missing)" ;;

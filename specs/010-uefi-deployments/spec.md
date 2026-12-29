@@ -1,6 +1,7 @@
 # Feature Specification: Deployments on UEFI PCs
 
 **Feature branch:** `uefi-deployments`
+**Also used:** by a device whose FAT area is behind a base layer, [018](../018-loader-below-uefi/spec.md)
 **Status:** spec, for review; built: the boot modules (FR-049, SC-017), the initramfs's
 side of FR-005 (the identities on the command line) and of FR-042 to FR-047 (the one-shot
 deployment request), and the running system's kernel hand-off (FR-025 to FR-028:
