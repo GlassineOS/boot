@@ -8,6 +8,8 @@ lib/glassine-bootpart.sh writes by the loader's rules, not by its own.
   loader_model.py in-use DIR          slot seq both_valid, then the record's lines
   loader_model.py get DIR KEY         KEY of the record in use (exit 1: no record)
   loader_model.py set-ok DIR ID SHA   the set ID checks as the loader checks it
+  loader_model.py recovery-ok DIR ID SHA
+                                      the recovery image ID checks the same way
   loader_model.py next DIR K=V...     the loader's own write (record.rs next) to
                                       the other slot
   loader_model.py slot FILE           seq of a slot file, or exit 1 (not valid)
@@ -122,8 +124,8 @@ def text(rec):
     return body + f'check={sha(body.encode())}\n'
 
 
-def setrec_ok(d, ident, want_sha):
-    p = os.path.join(d, 'glassine', 'sets', ident)
+def setrec_ok(d, ident, want_sha, recovery=False):
+    p = os.path.join(d, 'glassine', 'recovery' if recovery else 'sets', ident)
     with open(os.path.join(p, 'set.rec'), 'rb') as f:
         b = f.read()
     if sha(b) != want_sha:
@@ -133,11 +135,13 @@ def setrec_ok(d, ident, want_sha):
     i = get(r, 'id')
     if len(i) != 16 or not set(i) <= hexd or i != ident:
         raise Bad('id')
-    for key in ('kernel_sha256', 'initrd_sha256'):
+    # a recovery image may have no initrd (both keys empty)
+    bare = recovery and not get(r, 'initrd_sha256') and not get(r, 'initrd_size')
+    for key in ('kernel_sha256',) + (() if bare else ('initrd_sha256',)):
         v = get(r, key)
         if len(v) != 64 or not set(v) <= hexd:
             raise Bad(key)
-    for key in ('kernel_size', 'initrd_size'):
+    for key in ('kernel_size',) + (() if bare else ('initrd_size',)):
         if not get(r, key).isdigit():
             raise Bad(key)
     c = get(r, 'cmdline')
@@ -147,7 +151,9 @@ def setrec_ok(d, ident, want_sha):
     if not any(x.startswith('glassine.system=') for x in w) or not any(x.startswith('glassine.userdata=') for x in w) \
             or not any(x == 'glassine.img=' + i for x in w) or any(x.startswith('glassine.deploy.once=') for x in w):
         raise Bad('cmdline keys')
-    files = [('vmlinuz', 'kernel_sha256', 'kernel_size'), ('initrd', 'initrd_sha256', 'initrd_size')]
+    files = [('vmlinuz', 'kernel_sha256', 'kernel_size')]
+    if not bare:
+        files.append(('initrd', 'initrd_sha256', 'initrd_size'))
     # a set's device tree (docs/boot-partition.md): both keys or neither
     if get(r, 'dtb_sha256') or get(r, 'dtb_size'):
         v = get(r, 'dtb_sha256')
@@ -187,9 +193,9 @@ def main(a):
         if u is None:
             return 1
         print(get(u[2], a[2]))
-    elif a[0] == 'set-ok':
+    elif a[0] in ('set-ok', 'recovery-ok'):
         try:
-            setrec_ok(a[1], a[2], a[3])
+            setrec_ok(a[1], a[2], a[3], a[0] == 'recovery-ok')
         except (Bad, OSError, ValueError) as e:
             print(e, file=sys.stderr)
             return 1

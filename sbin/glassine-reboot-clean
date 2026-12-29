@@ -28,7 +28,10 @@
 #             `other`. With -f the same as menu: a request, then the forced init reboot
 #   recovery  where the loader takes it (012 FR-021): request=recovery in the
 #             record. Where it doesn't (no loader record), or the write fails:
-#             the bootloader's own recovery request, the reason as above
+#             the bootloader's own recovery request, the reason as above. Never
+#             that on a board with a FAT area behind a base layer (the bootloader's
+#             reason there starts the second boot partition once): when the request
+#             can't be made (glassine-loader-mark exit 4), exit 1 and no reboot
 # GLASSINE_REBOOT_FORCE=1 (reboot -f): no shutdown; a reason goes straight to
 # glassine-reboot, and GLASSINE_INIT_REBOOT is the forced reboot.
 # The shutdown record (docs/deployments.md, "Runtime directory"): next=<reason> in
@@ -92,9 +95,20 @@ menu)
 	request_reboot menu
 	;;
 recovery)
-	if [ -x "$MARK" ] && "$MARK" can-request recovery 2>/dev/null; then
-		"$MARK" request recovery && request_reboot recovery
-		say "request=recovery was not written to the loader record: the bootloader's own recovery request instead"
+	if [ -x "$MARK" ]; then
+		_why=$("$MARK" can-request recovery 2>&1); _r=$?
+		if [ $_r = 0 ]; then
+			"$MARK" request recovery; _r=$?
+			[ $_r != 0 ] || request_reboot recovery
+			[ $_r = 4 ] || say "request=recovery was not written to the loader record: the bootloader's own recovery request instead"
+		fi
+		# 4: a board whose bootloader's recovery reason is not a recovery (it starts
+		# the second boot partition once): no reboot
+		if [ $_r = 4 ]; then
+			[ -z "$_why" ] || echo "$_why" >&2
+			say "the recovery was not requested: no reboot"
+			exit 1
+		fi
 	fi
 	;;
 esac

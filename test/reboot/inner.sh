@@ -82,6 +82,14 @@ init-reboot ' ] && grep -q \"bootloader's own recovery request\" $W/err"
 rm -f $W/run/reason; echo 3 > $W/can.rc
 ok "recovery where the loader takes none (no record): the reason, as before" "rc recovery && [ \"\$(cat $W/run/reason)\" = recovery ] && [ \"\$(cat $C)\" = 'mark can-request recovery
 init-reboot ' ]"
+# a FAT area behind a base layer: the bootloader's recovery reason starts the second boot
+# partition once, so loader-mark's exit 4 means no reboot at all
+rm -f $W/run/reason; echo 4 > $W/can.rc
+ok "recovery refused (can-request 4): exit 1, said, no request, no reason, no reboot" "rc recovery; [ \$? = 1 ] && [ \"\$(cat $C)\" = 'mark can-request recovery' ] && [ ! -e $W/run/reason ] && grep -q 'no reboot' $W/err"
+echo 0 > $W/can.rc; echo 4 > $W/mark.rc
+ok "recovery, the request refused (4): exit 1, no reason, no reboot" "rc recovery; [ \$? = 1 ] && [ \"\$(cat $C)\" = 'mark can-request recovery
+mark request recovery' ] && [ ! -e $W/run/reason ]"
+ok "recovery refused with -f: no reboot either, glassine-reboot not called" "GLASSINE_REBOOT_FORCE=1 rc recovery; [ \$? = 1 ] && ! grep -q 'init-reboot\\|glassine-reboot' $C"
 rm -f $W/run/reason; echo 0 > $W/can.rc; echo 0 > $W/mark.rc
 # other:android: the parent's other system once (loader-mark's request, then a plain reboot)
 echo 0 > $W/mark.rc; echo 0 > $W/can.rc; rm -f $W/run/reason

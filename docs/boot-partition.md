@@ -12,7 +12,7 @@ healthy limit start (`glassine-bootimg rollback --limit`, 010 FR-013), and the r
 system's requests (`glassine-loader-mark request`, run by `glassine-reboot-clean`:
 `reboot recovery` writes `request=recovery`, `reboot menu` writes `request=menu` under a
 parent; host-tested in `test/bootpart`, `test/bootraw` and `test/reboot`). Not built here:
-the deployment list (`deploys`), the recovery's update, the repair, the writer of the
+the deployment list (`deploys`), the recovery's update on a PC (built for a FAT area behind a base layer only), the repair, the writer of the
 splash itself on FAT, the clearing of a request a loader that can't write left. The raw form's writer is built too
 (`glassine-boot-raw`: the region table, the loader region, the splash regions; the
 loader record by slots through `glassine-loader-mark` with `BOOT_FORM=raw`), host-tested
@@ -179,20 +179,70 @@ that no key is waited for and no key line is shown. Written by whoever makes the
 writer keeps it.
 
 **Room.** Two sets fit, not three. Before a set is written that doesn't fit, what no slot names
-is removed. If it still doesn't fit, the trial set (when it isn't the one being written) and
+is removed (a cut recovery update's rest included; "The recovery in the area", below). The
+recovery image the record names is never removed for a set. If it still doesn't fit, the trial set (when it isn't the one being written) and
 then the previous set are taken out of the record (written twice, as "Before files are
 removed" says) and their files removed, but only when that makes enough room: else they stay
 and the reason is said. The default set is never touched. A cut between these steps leaves
 files no slot names, which the next writer removes.
 
+**The recovery in the area** ([specs/018](../specs/018-loader-below-uefi/spec.md) FR-014, FR-015).
+It has the form of "[The recovery image](#the-recovery-image)", beside two kernel sets. A second
+copy of it doesn't fit there too, so its update may take the previous kernel set out.
+
+`glassine-bootimg recovery install DIR` installs or updates it from the directory DIR
+("[The input](#the-input)"). It refuses, with nothing written: a board without `BOOT_OFFSET`, a
+start from the second boot partition, a kernel candidate, deferred install or unfinished write,
+a trial in the loader record, an image that is not valid or has the id of a kernel set. The
+image that is there already (the same id, and it checks) is not written again. Otherwise, in
+this order, each step safe against a power cut:
+
+| Step | A cut during it or after it leaves |
+|---|---|
+| 1. what no slot names is removed (sets, recovery images, `.new` files) | the record as it was |
+| 2. only when the new image doesn't fit beside the one that is there: the previous set is taken out of the record (written twice) and its files removed | the default set and the old recovery; the previous set named until the record's first write, then not |
+| 3. the new image's directory is written and checked | the old recovery named; a directory no slot names |
+| 4. the record is written with the new `recovery` and `recovery_rec`, then once more | the old or the new image named, both directories whole |
+| 5. the old image's directory is removed | the new image named; a rest of the old directory |
+| 6. the previous set is written back from the system partition and named again | the new image; the previous set named, or files no slot names |
+
+So a start finds the default set as it was at every moment, and, when there was a recovery
+before, the old or the new one. After a cut the same command finishes: it keeps a whole
+directory, removes the rest and writes the previous set back. A kernel writer that needs the
+room removes the rest too.
+
+- **The previous set is taken out** only when that makes enough room, this start runs the default
+  set, and the default set checks. Else nothing changes. The default set is never touched. The
+  command says that it took the set out.
+- **Written back:** only where `state/kernel` names a previous kernel, the record names none, and
+  this start runs the default set; only into free room. Where the set can't come back at all (no
+  room beside the new image; its files on the system partition gone), `previous` and
+  `previous_img` of `state/kernel` are cleared and the command says that there is no previous
+  kernel now. Where only a write failed, `state/kernel` keeps them, the command exits 1, and the
+  next run writes the set.
+- A directory under `\glassine\recovery\` that no slot names is removed, unless the record
+  names no image that checks and this one does: the loader starts such a one by itself.
+
+**The request.** `reboot recovery` writes `request=recovery` to the record and restarts plainly
+(below, "The running system's requests"). On such a board the bootloader's own restart reason
+`recovery` is **not** a recovery: it starts the second boot partition once
+(`TEST_REBOOT_REASON`). It is never used instead. When the request can't be made (a start from
+the second partition, whose record the next start doesn't read; no image named, or one that
+doesn't check; a kernel trial requested; the record not writable or the state busy),
+`glassine-loader-mark` exits 4, `reboot recovery` says why and doesn't restart.
+
+A start of the recovery is not counted and is no kernel trial: its id is in no kernel record, so
+the healthy mark, `promote`, `rollback` and hibernation are as without it.
+
 **Making the area.** Two commands of `glassine-bootimg`, both refused on a board without
 `BOOT_OFFSET`:
 
-- `bootarea make DEV|PARTUUID=<id> --set REL --dtb DEVICE@ID [--initramfs C@ID] [--key K=V]...`
+- `bootarea make DEV|PARTUUID=<id> --set REL --dtb DEVICE@ID [--initramfs C@ID] [--recovery DIR] [--key K=V]...`
   makes a FAT16 file system (FAT32 from 512 MiB) labelled `GLASSINE` in the area, writes the set
   of REL with the current image's initramfs (or `--initramfs`) and both slots of the loader
   record (`seq=1`, the set as `default`, any `--key`), and reads everything back, again after a
-  remount. The set is written first, the slots last. For another partition than `BOOT_PART`
+  remount. With `--recovery` it writes the recovery image of DIR too and the record names it, so
+  a first installation has it from the start. The set and the image are written first, the slots last. For another partition than `BOOT_PART`
   the set's base command line gets `glassine.boot=` for it. An area that holds a loader record
   is left alone without `--force`. `state/kernel` isn't changed: the first healthy start of the
   set records it (`glassine-bootimg promote`), which replaces the record of an image packed
@@ -356,8 +406,9 @@ write; the loader runs when no system does.
   `glassine-bootimg`'s: never replaced or cleared by these. `reboot menu` writes nothing
   and doesn't reboot when the request isn't written, and takes the request back when the
   reboot can't be started after it. `reboot recovery` uses the parent's own recovery
-  request (the reboot reason) where the board keeps no loader record or the write fails,
-  never both: a parent that went to its recovery by its reason would leave the request
+  request (the reboot reason) where the board keeps no loader record or the write fails
+  (not on a board with a FAT area behind a base layer, where it never does: "The recovery in
+  the area"), never both: a parent that went to its recovery by its reason would leave the request
   for the next start. `other:NAME` is written only under a parent (the raw form), where the
   board's `LOADER_OTHER` is NAME, the loader package's release file
   (`/usr/share/glassine/loader/release`) names loader 0.5.5 or later, and the loader in the
@@ -597,6 +648,31 @@ same record, id and checks. What differs:
   [kernel-artifacts.md](kernel-artifacts.md#kernel-release)); `initramfs` is empty.
 - A recovery image and a kernel set never have the same id on one partition; a release
   in which they would is refused.
+
+
+### The input
+
+What the release hands over, and `bootarea make --recovery` and `recovery install` take: a
+directory with these four files.
+
+| File | What |
+|---|---|
+| `vmlinuz` | the recovery's kernel: an EFI stub (it starts `MZ`; a 32-bit zImage too) |
+| `initrd` | its initramfs, whole, as it goes to the boot partition |
+| `dtb` | its device tree, at most 1 MiB |
+| `recovery.manifest` | text, `key=value` lines, the first `format=1` |
+
+| Key of `recovery.manifest` | Value |
+|---|---|
+| `release` | the recovery kernel's release (letters, digits, `._+-`) |
+| `device` | the board's `DEVICE`; an image for another device is refused |
+| `cmdline` | the base command line (may be empty), under the rules of "[The command line](#the-command-line)", without `glassine.boot=`: the tool adds it |
+| `kernel_sha256`, `initrd_sha256`, `dtb_sha256` | of the three files |
+
+Each key is there exactly once; other keys are ignored. An image with its initramfs built into
+the kernel has the `initrd` form of the loader but not of this input: `initrd` is required here.
+
+### The update
 
 It is updated like a kernel
 set: the new directory is written next to the old one and checked, the loader record is

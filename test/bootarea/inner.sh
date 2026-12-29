@@ -264,5 +264,8 @@ boot $SET1
 ok "splash store on the area: has-store, override --leave, --remove" "sh /p/sbin/glassine-splash-store has-store 2>$W/err && sh /p/sbin/glassine-splash-store override --leave 2>>$W/err && area 1 && [ -s $W/m/glassine/splash/override.gspl ]; r=\$?; unarea; [ \$r = 0 ] && sh /p/sbin/glassine-splash-store override --remove 2>>$W/err && no_loops"
 ok "a writer holding the partition: the mark waits, then says so" "flock $P1 sleep 13 & sleep 1; ! sh /p/sbin/glassine-loader-mark healthy 2>$W/err && grep -q 'locked by another writer' $W/err; r=\$?; wait; [ \$r = 0 ] && no_loops"
 
+# --- the recovery image ---------------------------------------------------------------------
+. /p/test/bootarea/recovery.sh
+
 echo "$fails failed"
 [ $fails = 0 ]

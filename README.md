@@ -99,7 +99,8 @@ hand-off to the bootloader (`HANDOFF`) differs per board. The commands there are
 See
 [docs/kernel-artifacts.md](docs/kernel-artifacts.md). A device without UEFI that keeps a FAT
 area behind a base layer (`HANDOFF=uefi` with `BOOT_OFFSET`) also has `bootarea make` and
-`bootarea base`, which make that area and write the base image
+`bootarea base`, which make that area and write the base image, and `recovery install DIR`,
+which puts the recovery image into it or updates it
 ([docs/boot-partition.md](docs/boot-partition.md#a-fat-area-behind-a-base-layer)).
 
 Packages can hook in at `/etc/glassine-bootimg/post-promote.d/` and `post-fail.d/`.
