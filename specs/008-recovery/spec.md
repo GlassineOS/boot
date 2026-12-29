@@ -1,7 +1,7 @@
 # Feature Specification: The GlassineOS recovery
 
 **Feature branch:** `recovery`
-**Status:** spec, for review; nothing built
+**Status:** spec, for review; partly built (GlassineOS/images `docs/recovery.md`), not yet run on a device
 **Builds on:** [001-deployments](../001-deployments/spec.md),
 [006-device-data-storage-access](../006-device-data-storage-access/spec.md) · **On a
 PC:** [010-uefi-deployments](../010-uefi-deployments/spec.md) · **Interfaces:**
@@ -172,7 +172,8 @@ machine with a watchdog, a hang ends in a hardware reset.
 - `glassine-deploy` and its formats stay `boot`'s; the recovery adds no second interface.
 - The RAM environment and the recovery share the USB daemon; the RAM environment is the
   recovery without its screen, deployments and resets.
-- Where the recovery image lives is the machine's: on a device with one recovery
-  partition, the recovery takes it, and such a device keeps no second recovery; on a PC
-  it is on the boot partition, in the form of a kernel set (010 FR-037, FR-038), and no
-  partition is taken.
+- Where the recovery image lives is the machine's: on a device that keeps another system,
+  a partition of its own beside the recovery partition, which stays the other system's
+  (the Note Air: `glassine-recovery` and `recovery`); on a device without another system,
+  the recovery partition; on a PC it is on the boot partition, in the form of a kernel
+  set (010 FR-037, FR-038), and no partition is taken.
