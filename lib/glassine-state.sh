@@ -141,13 +141,26 @@ gs_kernel_refusal() {
 # device write under a mounted file system bypasses its page cache.
 
 # gs_dev_block DEV RELPATH: the device block of the file's first page; refuses
-# (exit 1) unless the file system block size is 4096 (= the page size)
+# (exit 1) unless the file system block size is 4096 (= the page size). Under a
+# mounted file system the read can meet a write half done: a checksum that does
+# not match is read again, any other failure is final
 gs_dev_block() {
-    _gs_bs=$(dumpe2fs -h "$1" 2>/dev/null | sed -n 's/^Block size: *//p')
-    [ "$_gs_bs" = 4096 ] || return 1
-    _gs_b=$(debugfs -R "bmap /$2 0" "$1" 2>/dev/null | tail -n 1)
-    case "$_gs_b" in ''|0|*[!0-9]*) return 1 ;; esac
-    echo "$_gs_b"
+    _gs_n=0
+    while :; do
+        _gs_o=$(dumpe2fs -h "$1" 2>&1)
+        _gs_bs=$(printf '%s\n' "$_gs_o" | sed -n 's/^Block size: *//p')
+        if [ "$_gs_bs" = 4096 ]; then
+            _gs_o=$(debugfs -R "bmap /$2 0" "$1" 2>&1)
+            _gs_b=$(printf '%s\n' "$_gs_o" | tail -n 1)
+            case "$_gs_b" in ''|0|*[!0-9]*) ;; *) echo "$_gs_b"; return 0 ;; esac
+        elif [ -n "$_gs_bs" ]; then
+            return 1
+        fi
+        case "$_gs_o" in *checksum*) ;; *) return 1 ;; esac
+        _gs_n=$((_gs_n + 1))
+        [ $_gs_n -lt 10 ] || return 1
+        sleep 0.1
+    done
 }
 
 # gs_sig_file FILE / gs_sig_dev DEV BLOCK: the signature (trailing NULs dropped)

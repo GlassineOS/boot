@@ -200,6 +200,23 @@ ok "the file read through the fs sees it too" "debugfs -R 'dump /$P/swap/hiberna
 ok "gs_invalidate_dev on a swap file is a no-op" "gs_invalidate_dev $W/userdata.img \$B && [ \"\$(gs_sig_dev $W/userdata.img \$B)\" = SWAPSPACE2 ]"
 head -c 33554432 /dev/zero > $W/ud1k.img; mke2fs -q -F -t ext4 -b 1024 $W/ud1k.img
 ok "gs_dev_block refuses a 1 KiB block size" "! gs_dev_block $W/ud1k.img $P/swap/hibernate"
+# a read that meets a write half done (a mounted file system): again, but not for ever
+mkdir -p $W/reread
+cat > $W/reread/debugfs <<EOF
+#!/bin/sh
+echo x >> $W/reread/calls
+[ \$(wc -l < $W/reread/calls) -gt \$(cat $W/reread/bad) ] && exec $(command -v debugfs) "\$@"
+cat $W/reread/says >&2
+EOF
+chmod +x $W/reread/debugfs
+reread() { # BAD SAYS: BAD failing reads that say SAYS, then real ones
+    : > $W/reread/calls; echo "$1" > $W/reread/bad; echo "$2" > $W/reread/says
+    ( PATH=$W/reread:$PATH; gs_dev_block $W/userdata.img $P/swap/hibernate )
+}
+SUM="/swap/hibernate: Inode checksum does not match inode"
+ok "gs_dev_block reads again after a checksum that does not match" "[ \"\$(reread 3 \"$SUM\")\" = \"$B\" ]"
+ok "gs_dev_block gives up after 10 of them" "! reread 99 \"$SUM\" && [ \$(wc -l < $W/reread/calls) = 10 ]"
+ok "gs_dev_block does not repeat any other failure" "! reread 99 'File not found by ext2_lookup' && [ \$(wc -l < $W/reread/calls) = 1 ]"
 
 # --- hibernation: userdata mounted (file mode) --------------------------------
 export GLASSINE_DEPLOY_FAKE_MOUNTS=1
