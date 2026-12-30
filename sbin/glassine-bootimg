@@ -48,11 +48,11 @@
 #                                   previous set for its limit (uefi, 010 FR-013)
 #   glassine-bootimg promote        finish a cut write, the verdict, a deferred install (glassine-bootimg-promote)
 #   glassine-bootimg bootarea make DEV|PARTUUID=ID --set REL --dtb DEVICE@ID
-#                   [--initramfs COMMIT12@ID] [--recovery DIR] [--key K=V]... [--force]
-#                   [--default-slot]
+#                   [--initramfs COMMIT12@ID] [--recovery DIR] [--splash FILE]
+#                   [--key K=V]... [--force] [--default-slot]
 #                                   a board with BOOT_OFFSET: the FAT area of that partition made
-#                                   anew, with the set of REL, the recovery image of DIR and the
-#                                   first loader record
+#                                   anew, with the set of REL, the recovery image of DIR, the
+#                                   start picture FILE and the first loader record
 #   glassine-bootimg recovery install DIR
 #                                   a board with BOOT_OFFSET: the recovery image of DIR
 #                                   installed or updated in the area

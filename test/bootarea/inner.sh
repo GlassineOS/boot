@@ -267,5 +267,21 @@ ok "a writer holding the partition: the mark waits, then says so" "flock $P1 sle
 # --- the recovery image ---------------------------------------------------------------------
 . /p/test/bootarea/recovery.sh
 
+# --- the default start picture --------------------------------------------------------------
+python3 - $W/pic.gspl <<'X'
+import struct, sys, zlib
+w, h = 1072, 1448
+p = bytes(range(256)) * (w * h // 256) + bytes(w * h % 256)
+head = b'GLSPLASH' + struct.pack('<HHIIIIIIHHQI', 2, 0, w, h, w, h, 3, 0xffffff, 0, 0, len(p), zlib.crc32(p))
+assert len(head) == 52
+open(sys.argv[1], 'wb').write(head + struct.pack('<I', zlib.crc32(head)) + bytes(8) + p)
+X
+{ head -c 5000 $W/pic.gspl; printf X; tail -c +5002 $W/pic.gspl; } > $W/pic.bad
+a="--set 7.0.0-a --dtb $DA --initramfs c1@1 --force"
+sync; H0=$(sha $W/disk.img)
+ok "splash: a damaged picture, a missing file: refused, nothing written" "! $MK PARTUUID=$ID2 $a --splash $W/pic.bad 2>$W/err && grep -q 'CRC' $W/err && ! $MK PARTUUID=$ID2 $a --splash $W/none 2>$W/err && sync && [ \$(sha $W/disk.img) = $H0 ] && no_loops"
+ok "splash: made with a picture and key_wait=0: read back, both in place" "$MK PARTUUID=$ID2 $a --splash $W/pic.gspl --key key_wait=0 >/dev/null 2>$W/err && area 2 && cmp -s $W/m/glassine/splash/default.gspl $W/pic.gspl && [ \"\$($M get $W/m key_wait)\" = 0 ]; r=\$?; unarea; [ \$r = 0 ] && no_loops"
+ok "splash: a write that doesn't read back: said, no loader record" "! GLASSINE_BI_AFTER_SETFILE='case \$1 in *default.gspl*) printf X | dd of=\$1 bs=1 seek=900 conv=notrunc 2>/dev/null ;; esac' $MK PARTUUID=$ID2 $a --splash $W/pic.gspl 2>$W/err && grep -q 'no loader record written' $W/err && area 2 && [ ! -e $W/m/glassine/loader.a ] && [ ! -e $W/m/glassine/loader.b ]; r=\$?; unarea; [ \$r = 0 ] && no_loops"
+
 echo "$fails failed"
 [ $fails = 0 ]
