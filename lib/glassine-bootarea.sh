@@ -7,7 +7,8 @@
 # is assembled as `install` assembles one, the image written as a default slot is.
 #
 # make   a new FAT16/FAT32 file system (label GLASSINE) in the area, the set of REL and
-#        both slots of the loader record, everything read back, then read again after a
+#        both slots of the loader record (with --splash the loader's default start
+#        picture, \glassine\splash\default.gspl), everything read back, then read again after a
 #        remount. The slots are written last, so a cut leaves no record that names
 #        something unwritten. state/kernel is not changed: the first start of the set
 #        records it (gk_ue_convert).
@@ -26,7 +27,7 @@
 # this start came from) without --default-slot.
 
 gk_area_usage() {
-    echo "usage: glassine-bootimg bootarea make DEV|PARTUUID=ID --set REL --dtb DEVICE@ID [--initramfs COMMIT12@ID] [--recovery DIR] [--key K=V]... [--force] [--default-slot]" >&2
+    echo "usage: glassine-bootimg bootarea make DEV|PARTUUID=ID --set REL --dtb DEVICE@ID [--initramfs COMMIT12@ID] [--recovery DIR] [--splash FILE] [--key K=V]... [--force] [--default-slot]" >&2
     echo "       glassine-bootimg bootarea base DEV|PARTUUID=ID IMAGE [--default-slot]" >&2
     exit 2
 }
@@ -323,6 +324,8 @@ gk_area_record() {
 gk_area_holds() {
     gp_set_check "$1" "$_id" "$(gk_sha "$_at.set.rec")" || return 1
     [ -z "$_recdir" ] || gp_set_check "$1" "$RC_ID" "$RC_REC" recovery || return 1
+    [ -z "$_splash" ] || [ "$(gp_read "$1/glassine/splash/default.gspl" "$(stat -c %s "$_at.splash")" | sha256sum | cut -d' ' -f1)" = "$(gk_sha "$_at.splash")" ] ||
+        { GP_WHY="the start picture doesn't read back"; return 1; }
     for _as in a b; do
         [ "$(gp_read "$1/glassine/loader.$_as" $GP_SLOT_BYTES | sha256sum | cut -d' ' -f1)" = "$(gk_sha "$_at.slot")" ] &&
             [ "$(wc -c < "$1/glassine/loader.$_as")" = $GP_SLOT_BYTES ] || { GP_WHY="slot $_as doesn't read back"; return 1; }
@@ -340,18 +343,19 @@ gk_area_open() {
 gk_area_make() {
     [ $# -ge 1 ] || gk_area_usage
     _spec=$1; shift
-    _rel='' _dtb='' _ird='' _recdir='' _force=0 _def=0
+    _rel='' _dtb='' _ird='' _recdir='' _splash='' _force=0 _def=0
     _at=$TMP/glassine-bootimg.area.$$
     : > "$_at.keys" || die "cannot write in $TMP"
     while [ $# -gt 0 ]; do
         case $1 in
-        --set|--dtb|--initramfs|--recovery|--key) [ $# -ge 2 ] || gk_area_usage ;;
+        --set|--dtb|--initramfs|--recovery|--splash|--key) [ $# -ge 2 ] || gk_area_usage ;;
         esac
         case $1 in
         --set) _rel=$2; shift ;;
         --dtb) _dtb=$2; shift ;;
         --initramfs) _ird=$2; shift ;;
         --recovery) _recdir=$2; shift ;;
+        --splash) _splash=$2; shift ;;
         --key)
             case $2 in *=*) ;; *) die "bootarea make: --key takes KEY=VALUE" ;; esac
             case ${2%%=*} in
@@ -386,6 +390,14 @@ gk_area_make() {
     gk_rule1 "bootarea make" "$_md" "$_ird"
     [ -z "$_recdir" ] || gk_rec_input "bootarea make" "$_recdir"
 
+    _sneed=0
+    if [ -n "$_splash" ]; then
+        [ -f "$_splash" ] && [ -r "$_splash" ] || die "bootarea make: cannot read $_splash"
+        cp "$_splash" "$_at.splash" || die "bootarea make: cannot write in $TMP"
+        gr_splash_ok "$_at.splash" splash-default || die "bootarea make: $_splash: $GR_WHY: nothing written"
+        _sneed=$(($(stat -c %s "$_at.splash") / 1024 + 8))
+    fi
+
     # the set, assembled in RAM. A set for another partition than BOOT_PART says so on
     # its command line
     _base=$(gp_board_cmdline "$BOARD" 2>&1) || die "bootarea make: $_base"
@@ -412,7 +424,7 @@ gk_area_make() {
     gk_area_record "$_at.keys" "$_at.slot" || die "bootarea make: the loader record doesn't fit a slot"
     _need=$(((_kz + _iz + _dz) / 1024 + 128))
     _area=$((($(gk_devsize "$AR_DEV") - BOOT_OFFSET) / 1024))
-    [ "$_area" -ge "$((_need + _rneed + 256))" ] || die "bootarea make: the area is $_area KiB, the set needs $_need KiB$([ -z "$_recdir" ] || echo ", the recovery $_rneed KiB") and the file system more: nothing written"
+    [ "$_area" -ge "$((_need + _rneed + _sneed + 256))" ] || die "bootarea make: the area is $_area KiB, the set needs $_need KiB$([ -z "$_recdir" ] || echo ", the recovery $_rneed KiB") and the file system more: nothing written"
 
     # a record that is there stays, unless --force
     if [ "$_force" != 1 ]; then
@@ -443,12 +455,16 @@ gk_area_make() {
     _sd=$GK_BP/glassine/sets/$_id
     mkdir -p "$_sd" || die "bootarea make: cannot create the set's directory"
     _free=$(gk_ue_free)
-    [ "$_free" -ge $((_need + _rneed)) ] || die "bootarea make: the area has $_free KiB free, the set$([ -z "$_recdir" ] || echo " and the recovery") need $((_need + _rneed)) KiB"
-    [ "$_free" -ge $((2 * _need + _rneed)) ] ||
+    [ "$_free" -ge $((_need + _rneed + _sneed)) ] || die "bootarea make: the area has $_free KiB free, the set$([ -z "$_recdir" ] || echo " and the recovery") need $((_need + _rneed + _sneed)) KiB"
+    [ "$_free" -ge $((2 * _need + _rneed + _sneed)) ] ||
         log "bootarea make: the area has room for one set of this size, not two: a kernel install would not fit"
     gp_put "$_kf" "$_sd/vmlinuz" && gp_put "$_at.initrd" "$_sd/initrd" && gp_put "$_df" "$_sd/dtb" && gp_put "$_at.set.rec" "$_sd/set.rec" &&
         gp_set_check "$GK_BP" "$_id" "$(gk_sha "$_at.set.rec")" || die "bootarea make: $GP_WHY: no loader record written"
     [ -z "$_recdir" ] || gk_rec_write "$_at.rec.set" || die "bootarea make: $GP_WHY: no loader record written"
+    if [ -n "$_splash" ]; then
+        mkdir -p "$GK_BP/glassine/splash" && gp_put "$_at.splash" "$GK_BP/glassine/splash/default.gspl" ||
+            die "bootarea make: the start picture: $GP_WHY: no loader record written"
+    fi
     for _s in a b; do
         dd if="$_at.slot" of="$GK_BP/glassine/loader.$_s" bs=$GP_SLOT_BYTES count=1 conv=fsync 2>/dev/null ||
             die "bootarea make: slot $_s: the write failed"
@@ -460,7 +476,7 @@ gk_area_make() {
     gk_area_open ro || die "bootarea make: the area can't be mounted again: $GP_WHY"
     gk_area_holds "$GK_BP" || die "bootarea make: after a remount: $GP_WHY"
     gp_close_area || die "bootarea make: $GP_WHY"
-    log "bootarea make: $_spec (PARTUUID=$AR_ID): a FAT$_bits area with set $_id (release $_rel, dtb $_dtb) as the default${_recdir:+, recovery $RC_ID}"
+    log "bootarea make: $_spec (PARTUUID=$AR_ID): a FAT$_bits area with set $_id (release $_rel, dtb $_dtb) as the default${_recdir:+, recovery $RC_ID}${_splash:+, a start picture}"
     echo "glassine-bootimg: the area of $_spec holds set $_id of kernel $_rel."
 }
 

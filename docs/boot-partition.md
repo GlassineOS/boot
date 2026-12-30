@@ -244,12 +244,14 @@ the healthy mark, `promote`, `rollback` and hibernation are as without it.
 **Making the area.** Two commands of `glassine-bootimg`, both refused on a board without
 `BOOT_OFFSET`:
 
-- `bootarea make DEV|PARTUUID=<id> --set REL --dtb DEVICE@ID [--initramfs C@ID] [--recovery DIR] [--key K=V]...`
+- `bootarea make DEV|PARTUUID=<id> --set REL --dtb DEVICE@ID [--initramfs C@ID] [--recovery DIR] [--splash FILE] [--key K=V]...`
   makes a FAT16 file system (FAT32 from 512 MiB) labelled `GLASSINE` in the area, writes the set
   of REL with the current image's initramfs (or `--initramfs`) and both slots of the loader
   record (`seq=1`, the set as `default`, any `--key`), and reads everything back, again after a
   remount. With `--recovery` it writes the recovery image of DIR too and the record names it, so
-  a first installation has it from the start. The set and the image are written first, the slots last. For another partition than `BOOT_PART`
+  a first installation has it from the start. With `--splash` FILE, a format-2 image, is the
+  default splash (`default.gspl`); one the loader would refuse is refused before anything is
+  written. All of this is written first, the slots last. For another partition than `BOOT_PART`
   the set's base command line gets `glassine.boot=` for it. An area that holds a loader record
   is left alone without `--force`. `state/kernel` isn't changed: the first healthy start of the
   set records it (`glassine-bootimg promote`), which replaces the record of an image packed
