@@ -185,6 +185,14 @@ boot() {    # boot ID [WORD]: this start runs set ID
 next() { _n=$1; shift; AL=$(losetup -f) && losetup -o $OFF $AL /dev/${L}p$_n && mount -t vfat $AL $W/m && $M next $W/m "$@"; _r=$?; umount $W/m; losetup -d $AL; return $_r; }
 next 1 unmarked=1 started=$SET1 started_why=default
 boot $SET1
+# the area made with another kernel than the one the packed image's record names
+cp -a $SYS/state $W/state.kept
+gs_update $K current=6.9.0-old previous=6.8.0-old previous_img=y
+boot $SET2
+ok "promote, another set than the default runs: another release's record stays" "$B promote 2>$W/err; [ \"\$(kv current)\" = 6.9.0-old ] && no_loops"
+boot $SET1
+ok "promote on the first start of a newer kernel: recorded, no previous" "$B promote 2>$W/err && [ \"\$(kv current_img)\" = $SET1 ] && [ \"\$(kv current)\" = 7.0.0-a ] && [ -z \"\$(kv previous)\$(kv previous_img)\" ] && no_loops"
+rm -rf $SYS/state; mv $W/state.kept $SYS/state
 ok "promote on the first start: the set recorded as the current one (the packed image's record replaced)" "$B promote 2>$W/err && [ $(kv current_img) != x ] && [ \$(kv current_img) = $SET1 ] && [ \$(gs_kv $BI/$SET1.manifest dtb) != '' ] && cmp -s $BI/$SET1.dtb $SYS/boot/dtb/$DA.dtb && no_loops"
 echo d1 > $W/run/booted
 ok "loader-mark healthy: unmarked=0 in the area, key_wait kept" "sh /p/sbin/glassine-loader-mark healthy 2>$W/err && [ \$(rec unmarked) = 0 ] && [ \$(rec key_wait) = 0 ] && no_loops"
