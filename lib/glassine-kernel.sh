@@ -869,7 +869,10 @@ gk_ue_seed() {
     gp_set_check "$GK_BP" "$_sd" "$_sdr" || { log "seed: the default set doesn't check ($GP_WHY): no rollback until the next accept"; return 0; }
     _sf=$GK_BP/glassine/sets/$_sd/set.rec _st=${BI:?}/${_sd:?}.img
     _sr=$(gp_get "$_sf" release) _cur=$(k current)
-    [ -z "$_cur" ] || [ "$_cur" = "$_sr" ] || { log "seed: the default set is release $_sr, state/kernel's current $_cur: not recorded"; return 0; }
+    # the area can come with a newer kernel than the packed image's record names: this
+    # start runs the default set, so the record is what is out of date
+    [ -z "$_cur" ] || [ "$_cur" = "$_sr" ] || { [ -n "$(k current_img)" ] && [ "$(run_id)" = "$_sd" ]; } ||
+        { log "seed: the default set is release $_sr, state/kernel's current $_cur: not recorded"; return 0; }
     _sz=$(gp_get "$_sf" initrd_size)
     if ! { gp_read "$GK_BP/glassine/sets/$_sd/initrd" "$_sz" > "$_st.tmp" &&
         [ "$(gk_sha "$_st.tmp")" = "$(gp_get "$_sf" initrd_sha256)" ] && mv -f "$_st.tmp" "$_st"; }; then
