@@ -337,6 +337,12 @@ finds its packages installed. When a step fails, or the result isn't what apk ha
 everything is done again in one go. Both tools' work is undone with the new deployment when
 anything fails; a cut one is a deployment nothing names, which the next clean-up removes.
 
+**Package keys.** Before the first step the replay copies the keys in `/etc/apk/keys` that the
+new base lacks, so a repository the user added keeps working. A key the new base lists in
+`/usr/share/glassine/retired-apk-keys` stays behind, whatever its file is called; `stage` says
+so. That list is how a replaced or stolen signing key leaves a device (GlassineOS/packages,
+README "Signing key"). A base without the list carries every key.
+
 **Free space for a replay.** (This estimate is also the clean-up's room on userdata.)
 Before `stage` makes anything (and after the clean-up) it compares userdata's free space
 with an estimate: the package directories of current's switch layer (`/usr`, `/lib`,

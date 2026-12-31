@@ -83,6 +83,10 @@ visible unlock.
 - **FR-006** With `/etc/apk/cache` present, the wrapper runs `apk cache clean` after a
   package change. It drops outdated files only: a package removed but still in the
   repository stays cached (seen on hardware); the cache of a new deployment starts empty.
+- **FR-007** The replay carries over the package keys (`/etc/apk/keys`) the new base doesn't
+  have, for repositories the user added, except those the new base lists as retired
+  (`/usr/share/glassine/retired-apk-keys`, from `glassine-keys`: `sha256 name` lines). The
+  match is by content. A key GlassineOS stopped using must not come back with an update.
 
 ## Not in this feature (later)
 
