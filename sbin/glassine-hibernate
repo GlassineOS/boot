@@ -28,9 +28,6 @@
 # nothing else. Once the kernel returns (resumed or refused) or the hibernate is
 # cancelled, the override is removed again: a drawing earliest stage has already
 # used it up, and no later start may show it. HIBERNATE_PICTURE=no: none.
-# HIBERNATE_PICTURE=leave, for a display that keeps its picture without power: the
-# override is "leave the screen" (FR-014), so the next start draws nothing over what
-# the display shows, and the session goes on from it. No picture is taken.
 #
 # Device steps (the board's adapter): executables in HIBERNATE_HOOKS (default
 # /etc/glassine/hibernate.d), run in name order with `pre` before anything is
@@ -48,7 +45,7 @@
 # Configuration: deploy.conf (SYSTEM_MNT, USERDATA_DEV (empty, a PC: the partition
 # glassine.userdata=PARTUUID= names on the command line), USERDATA_MNT: a real
 # mount point, on another device than its parent directory,
-# USERDATA_PREFIX, RUN_DIR, HIBERNATE_PICTURE (yes, leave, no), HIBERNATE_SIZE_MB, HIBERNATE_RESERVE_MB: free
+# USERDATA_PREFIX, RUN_DIR, HIBERNATE_PICTURE (yes, no), HIBERNATE_SIZE_MB, HIBERNATE_RESERVE_MB: free
 # space setup leaves on userdata, default 512; HIBERNATE_HOOKS). For the host test:
 # GLASSINE_SYSPOWER (/sys/power), GLASSINE_PROC_SWAPS (/proc/swaps),
 # GLASSINE_PROC_CMDLINE (/proc/cmdline), GLASSINE_UNAME (uname -r),
@@ -195,18 +192,10 @@ hooks() {
     done
 }
 
-# picture: the next start's override, the session's picture or "leave the screen" (pic=yes once written)
+# picture: the next start's override, the session's picture (pic=yes once written)
 pic=no
 picture() {
     [ -x "$STORE_TOOL" ] || return 0
-    if [ "$HIBERNATE_PICTURE" = leave ]; then
-        if timeout "$STORE_MAX_S" "$STORE_TOOL" override --leave --wait 3 >/dev/null 2>&1 9>&-; then
-            pic=yes; say "the next start leaves the screen as it is"
-        else
-            say "the next start may draw over the screen (glassine-splash-store: exit $?)"
-        fi
-        return 0
-    fi
     [ "$HIBERNATE_PICTURE" = yes ] && [ -x "$PICTURE_TOOL" ] || return 0
     _p=$RUN_DIR/hibernate-picture.pnm
     rm -f "$_p" "$_p.tmp"

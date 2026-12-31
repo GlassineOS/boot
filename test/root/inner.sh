@@ -813,17 +813,6 @@ ok "now, a store that hangs: ended by its time limit, hibernates, no removal" "t
 hpow; : > $HL; echo HIBERNATE_PICTURE=no >> $W/deploy.conf
 ok "now, HIBERNATE_PICTURE=no: no picture taken" "hpic now && ! grep -q '^picture' $HL"
 sed -i '/^HIBERNATE_PICTURE/d' $W/deploy.conf
-# leave: a display that keeps its picture
-hpow; : > $HL; echo HIBERNATE_PICTURE=leave >> $W/deploy.conf
-ok "now, HIBERNATE_PICTURE=leave: no picture taken, 'leave the screen' written before the device steps, removed after the resume" "hpic now && [ \"\$(tr '\n' , < $HL)\" = 'store override --leave ,10-a pre,20-b pre,20-b post resumed,10-a post resumed,store override --remove ,' ]"
-hpow; : > $HL; : > $W/hookfail
-ok "now, HIBERNATE_PICTURE=leave, a pre hook cancels: removed" "hpic now; [ \$? = 1 ] && tail -n 1 $HL | grep -qx 'store override --remove '"
-rm -f $W/hookfail
-hpow; : > $HL
-ok "now, HIBERNATE_PICTURE=leave, no store: said, hibernates, no removal" "STORERC=3 hpic now && [ \"\$(grep -c '^store' $HL)\" = 1 ] && grep -q 'may draw over the screen (glassine-splash-store: exit 3)' $W/hout && [ \"\$(cat $HP/state)\" = disk ]"
-hpow; : > $HL
-ok "now, HIBERNATE_PICTURE=leave without a picture tool: the screen is still left" "GLASSINE_START_PICTURE=$W/none GLASSINE_SPLASH_STORE=$W/store hn now && grep -q '^store override --leave' $HL"
-sed -i '/^HIBERNATE_PICTURE/d' $W/deploy.conf
 hpow; : > $HL
 ok "now, without the picture tools: hibernates as before" "GLASSINE_START_PICTURE=$W/none GLASSINE_SPLASH_STORE=$W/store hn now && ! grep -q '^store' $HL"
 rm -rf $W/hooks
