@@ -22,6 +22,10 @@
 # battery, space, failed), so a soft restart (glassine-deploy restart, which makes
 # its restart a user-started one) can tell the incoming session (specs/013 FR-012).
 set -u
+# A kexec trial boot (glassine.trial=, docs/boot.md "Trial boots") keeps nothing and
+# writes no boot or state record: a no-op.
+trial_marker=${GLASSINE_TRIAL:-/run/glassine/trial}
+[ ! -e "$trial_marker" ] || { echo "glassine-switch-hook: trial boot: nothing done"; exit 0; }
 CONF=${GLASSINE_DEPLOY_CONF:-/etc/glassine/deploy.conf}
 LIB=${GLASSINE_DEPLOY_LIB:-/usr/lib/glassine-boot/glassine-state.sh}
 DEPLOY=${GLASSINE_DEPLOY:-/usr/sbin/glassine-deploy}

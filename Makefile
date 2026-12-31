@@ -95,6 +95,7 @@ check:
 	sh test/reboot/test.sh
 	sh test/identity/test.sh
 	sh test/openrc/test.sh
+	sh test/trial/test.sh
 
 clean:
 	rm -f glassine-reboot glassine-slot glassine-layer initramfs.cpio.gz

@@ -59,6 +59,16 @@
 #   glassine-bootimg bootarea base DEV|PARTUUID=ID IMAGE [--default-slot]
 #                                   the base image written at the partition's start
 set -u
+# A kexec trial boot (glassine.trial=, docs/boot.md "Trial boots") keeps nothing and
+# writes no boot or state record: promote is a no-op, only status and kernels read.
+trial_marker=${GLASSINE_TRIAL:-/run/glassine/trial}
+if [ -e "$trial_marker" ]; then
+    case "${1:-}" in
+    status|kernels) ;;
+    promote) echo "glassine-bootimg: trial boot: nothing promoted"; exit 0 ;;
+    *) echo "glassine-bootimg: refused: this is a trial boot (kexec): it keeps nothing; reboot into the normal system first" >&2; exit 75 ;;
+    esac
+fi
 ST=${GLASSINE_BI_STATE:-/var/lib/glassine-bootimg}
 BOARD=${GLASSINE_BI_BOARD:-/etc/glassine-bootimg/board.conf}
 # shellcheck disable=SC2034  # BOOT_OFFSET: read by the libraries

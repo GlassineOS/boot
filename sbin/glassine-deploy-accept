@@ -66,6 +66,10 @@
 #
 # Exit: 0 accepted or nothing to accept, 1 not accepted (logged).
 set -u
+# A kexec trial boot (glassine.trial=, docs/boot.md "Trial boots") keeps nothing and
+# writes no boot or state record: a no-op.
+trial_marker=${GLASSINE_TRIAL:-/run/glassine/trial}
+[ ! -e "$trial_marker" ] || { echo "glassine-deploy-accept: trial boot: nothing done"; exit 0; }
 CONF=${GLASSINE_DEPLOY_CONF:-/etc/glassine/deploy.conf}
 DEPLOY=${GLASSINE_DEPLOY:-/usr/sbin/glassine-deploy}
 UPTIME=${GLASSINE_ACCEPT_UPTIME:-/proc/uptime}

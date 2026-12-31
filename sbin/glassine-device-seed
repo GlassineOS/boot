@@ -40,6 +40,10 @@
 # couldn't be read again (what verifies is bound),
 # 2 usage or an invalid list, 3 a list format newer than this tool.
 set -u
+# A kexec trial boot (glassine.trial=, docs/boot.md "Trial boots") keeps nothing and
+# writes no boot or state record: a no-op.
+trial_marker=${GLASSINE_TRIAL:-/run/glassine/trial}
+[ ! -e "$trial_marker" ] || { echo "glassine-device-seed: trial boot: nothing done"; exit 0; }
 
 LIST=${GLASSINE_SEED_LIST:-/usr/share/glassine/device-data.list}
 BOARD=${GLASSINE_SEED_BOARD:-/etc/glassine-bootimg/board.conf}
