@@ -1846,7 +1846,7 @@ gk_verdict() {
     [ -n "$_ci" ] || return 0
     if [ "$(run_id)" = "$_ci" ]; then
         gk_handoff
-        if _why=$(gk_trial_root) && [ -z "$_why" ] && _why=$(health); then gk_accept_now || return 1
+        if _why=$(gk_trial_root) && [ -z "$_why" ] && _why=$(health); then gk_accept_now || return 1; GK_ACCEPTED=1
         else gk_fail "health: $_why"; fi
     elif [ "$(k tries)" = 0 ]; then
         gk_fail no-verdict
@@ -1917,7 +1917,20 @@ gk_promote() {
     gk_requested
     gk_verdict || exit 1
     [ "$HANDOFF" != blocklist ] || gk_bl_settle
-    gk_deferred
+    gk_deferred; _rc=$?
+    [ -z "${GK_ACCEPTED:-}" ] || gk_mark
+    return $_rc
+}
+
+# gk_mark: an accepted trial is a healthy start (010 FR-023): the loader's healthy
+# mark, by its own tool, which mounts the boot partition itself; the state lock is
+# held here. Without it a hibernation of this session would count against the limit.
+gk_mark() {
+    _mt=${GLASSINE_LOADER_MARK:-/usr/sbin/glassine-loader-mark}
+    [ -x "$_mt" ] || return 0
+    gk_ue_umount; gp_loop_end 2>/dev/null
+    GLASSINE_LOADER_MARK_LOCKED=1 "$_mt" healthy || log "promote: the healthy mark failed (exit $?)"
+    return 0
 }
 
 gk_usage() {

@@ -273,7 +273,9 @@ lock (exit 4), on a bare boot, without the swap file, a 4096-byte first block or
 would then cancel the image (exit 3). Otherwise it holds the state lock across the
 hibernate, switches the swap file on (if it isn't), writes the guard, then
 `resume_offset` and `resume` (the same block and device the initramfs will use),
-`shutdown` to `/sys/power/disk` (exit 3 if the kernel doesn't offer the mode), stops the watchdog daemon (magic close) and writes
+`shutdown` to `/sys/power/disk` (exit 3 if the kernel doesn't offer the mode), takes a
+start without the healthy mark out of the loader's count
+([boot-partition.md](boot-partition.md), "The shutdown step"), stops the watchdog daemon (magic close) and writes
 `disk` to `/sys/power/state`. Before all that, before the device steps, it takes the
 session's picture for the next start (GlassineOS/shell's `glassine-start-picture`, at
 most 8 s: the screen with the shell's resume notice, in the display's resting

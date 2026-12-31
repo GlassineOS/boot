@@ -197,7 +197,9 @@ the next start without a choice runs the current deployment again.
 - **FR-012** A start that ends in an orderly shutdown or restart is taken out of the
   count again, unless it was a bare boot or a health check failed in it. So a person
   who switches the PC on and off for short sessions never reaches the recovery by
-  that.
+  that. Hibernating is such an end, under the same conditions: the start is taken out
+  of the count before the session is written, once, and the start that resumes the
+  session is counted as any other.
 - **FR-013** A start on the previous set that the limit caused, and that reaches a
   healthy system, makes the previous set the default set by 004's rollback, with no
   step by the person. The kernel that failed is listed as failed, and the person is
@@ -245,7 +247,8 @@ the next start without a choice runs the current deployment again.
   needs the loader to implement any other system's boot counting.
 - **FR-023** The healthy mark is written on every boot that reaches the health
   conditions of 001 FR-018, also when there was no candidate. A bare boot, a kernel
-  trial before its verdict, and a boot that fails a health check write none. A session
+  trial before its verdict, and a boot that fails a health check write none. A kernel
+  trial that is accepted writes it with the verdict. A session
   resumed from hibernation writes it after the resume.
 - **FR-024** `reboot recovery` writes a one-shot request for the recovery into the
   loader record and restarts. It doesn't depend on the firmware honouring a one-time

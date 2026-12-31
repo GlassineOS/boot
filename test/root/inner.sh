@@ -748,11 +748,11 @@ hpow; : > $W/wdlog; $W/wdbin/watchdog -t 5 -T 20 /dev/null & sleep 0.3
 ok "now: resumed (exit 0), the resume files, disk=shutdown, the watchdog stopped + started with its arguments" "hn now && sleep 0.5 && [ \"\$(cat $HP/resume_offset)\" = $HB ] && [ \"\$(cat $HP/resume)\" = $HMM ] && [ \"\$(cat $HP/disk)\" = shutdown ] && [ \"\$(cat $HP/state)\" = disk ] && [ \"\$(cat $W/wdlog | tr '\n' ' ')\" = 'start -t 5 -T 20 /dev/null stop start -t 5 -T 20 /dev/null ' ]"
 ok "now: the restarted watchdog does not hold the state lock" "flock -n $S/state/.lock true"
 # the healthy mark after the resume (glassine-loader-mark, a stub here)
-printf '#!/bin/sh\nflock -n %s/state/.lock true && echo "$1 unlocked" >> %s/markcalls\n' $S $W > $W/mark; chmod +x $W/mark
+printf '#!/bin/sh\nif flock -n %s/state/.lock true; then l=unlocked; else l="locked ${GLASSINE_LOADER_MARK_LOCKED:-}"; fi; echo "$1 $l" >> %s/markcalls\n[ "$1" != shutdown ] || : > %s/run/uncounted\n' $S $W $W > $W/mark; chmod +x $W/mark
 hpow; : > $W/markcalls; rm -f $W/run/loader-marked
-ok "now, no healthy mark in this session: none after the resume" "GLASSINE_LOADER_MARK=$W/mark hn now && [ ! -s $W/markcalls ]"
+ok "now, no healthy mark in this session: the start taken out of the count before the image, no mark after the resume, the note gone" "GLASSINE_LOADER_MARK=$W/mark hn now && [ \"\$(cat $W/markcalls)\" = 'shutdown locked 1' ] && [ ! -e $W/run/uncounted ]"
 hpow; : > $W/run/loader-marked
-ok "now, the session had the healthy mark: written again after the resume, the state lock released" "GLASSINE_LOADER_MARK=$W/mark hn now && [ \"\$(cat $W/markcalls)\" = 'healthy unlocked' ]"
+ok "now, the session had the healthy mark: written again after the resume, the state lock released" "GLASSINE_LOADER_MARK=$W/mark hn now && [ \"\$(tail -n 1 $W/markcalls)\" = 'healthy unlocked' ]"
 rm -f $W/run/loader-marked
 pkill -f "$W/wdbin/watchdog" 2>/dev/null
 { gs_guard_mounts $UDEV; echo "deployment=$HD"; echo "krel=$(uname -r)"; echo "kver=$(uname -v)"; } > $W/guard-want
@@ -762,7 +762,7 @@ hpow; echo "$HS file 0 0 -2" >> $W/swaps
 ok "now, the swap file already on: not switched on or off" "hn now && [ ! -s $HC ] && grep -q \"^$HS \" $W/swaps"
 grep -v "^$HS " $W/swaps > $W/swaps.n; mv $W/swaps.n $W/swaps
 hpow; mount -o bind $HP/state $HP/state && mount -o remount,ro,bind $HP/state
-ok "now, the kernel refuses (state write fails): exit 1, guard gone, swap off" "hn now; [ \$? = 1 ] && grep -q 'did not hibernate' $W/hout && [ ! -e $HS.guard ] && [ \"\$(cat $HC | tr '\n' ' ')\" = 'swapon swapoff ' ]"
+ok "now, the kernel refuses (state write fails): exit 1, guard gone, swap off, the start stays taken out" "GLASSINE_LOADER_MARK=$W/mark hn now; [ \$? = 1 ] && grep -q 'did not hibernate' $W/hout && [ -e $W/run/uncounted ] && [ ! -e $HS.guard ] && [ \"\$(cat $HC | tr '\n' ' ')\" = 'swapon swapoff ' ]"
 umount $HP/state
 # device hooks: pre in name order, post in reverse, a failing pre cancels
 mkdir -p $W/hooks; HL=$W/hooklog
