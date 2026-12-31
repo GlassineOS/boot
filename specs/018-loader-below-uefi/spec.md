@@ -46,8 +46,8 @@ instruction included, **then** the device restarts by itself and starts the prev
 Nobody has to hold the power button.
 
 ### Scenario 3 – Waking from hibernation (P1)
-**When** the device resumes, **then** the last screen stays until the session is back. No
-mark and no menu appear, and the kernel that hibernated is the one that starts.
+**When** the device is switched on, **then** the last screen appears with the notice that it
+is waking up, and stays until the session is back. No mark and no menu appear, and the kernel that hibernated is the one that starts.
 
 ### Scenario 4 – The start menu (P2)
 **When** the person asks for it, or the last starts failed, **then** a menu offers the
@@ -120,7 +120,9 @@ for ten minutes, it restarts into the last good system.
 ### The screen
 - **FR-011**: The panel's drive data and voltage come from the unit itself. No repository or
   image contains them.
-- **FR-012**: A start that resumes from hibernation draws nothing.
+- **FR-012**: A start that resumes from hibernation draws the session's picture
+  ([011](../011-boot-splash/spec.md) FR-024 to FR-028), as on every other device, and
+  nothing else.
 - **FR-013**: After a drawing that didn't finish, the next start draws nothing.
 
 ## Stages
