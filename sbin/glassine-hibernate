@@ -18,6 +18,10 @@
 #                                    After the resume, a session that had the
 #                                    loader's healthy mark writes it again
 #                                    (glassine-loader-mark healthy, 010 FR-023).
+#                                    A session without it is taken out of the
+#                                    loader's count first, as by a shutdown (FR-012):
+#                                    else a few early hibernations reach the limit,
+#                                    and the previous kernel drops the session.
 #
 # The picture (specs/011 "The hibernate picture"): before the device steps, the
 # session's picture for the next start (GlassineOS/shell's glassine-start-picture)
@@ -286,12 +290,17 @@ cmd_now() {
         undo failed; die 3 "the kernel cannot hibernate with 'reboot' (no $SYSPOWER/disk)"
     fi
     say "hibernating $booted (swap block $BLOCK on $MM, then $mode)"
+    # the state lock is held here (fd 9): the tool takes none
+    if [ -x "$MARK_TOOL" ]; then
+        GLASSINE_LOADER_MARK_LOCKED=1 "$MARK_TOOL" shutdown || say "this start stays in the loader's count (exit $?)"
+    fi
     wd_stop
     sync
     if echo disk > "$SYSPOWER/state" 2>/dev/null; then rc=0; else rc=1; fi
     wd_start
     if [ $rc = 0 ]; then undo resumed; else undo failed; die 1 "the kernel did not hibernate"; fi
     say "resumed $booted"
+    rm -f "$RUN_DIR/uncounted"      # the loader counted the start that resumed
     # the resume is a start the loader counted: a session that had the healthy
     # mark (glassine-loader-mark's RUN_DIR/loader-marked) writes it again (010
     # FR-023), after the state lock is released (the tool takes it itself)

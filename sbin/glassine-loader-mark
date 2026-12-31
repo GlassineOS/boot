@@ -9,7 +9,9 @@
 #                                      loader record, 3 when it keeps none
 #   glassine-loader-mark healthy       the healthy mark: unmarked=0 (run by
 #                                      glassine-deploy-accept on a healthy boot,
-#                                      and by glassine-hibernate after a resume)
+#                                      by glassine-bootimg when it accepts a kernel
+#                                      trial, and by glassine-hibernate after a
+#                                      resume)
 #   glassine-loader-mark display-retry the person's retry of the firmware-refreshed
 #                                      display (docs/handback.md, "A display
 #                                      through the firmware's refresh"): clears the
@@ -19,7 +21,8 @@
 #   glassine-loader-mark shutdown      the shutdown step: one off unmarked, never
 #                                      below 0, when FR-012 allows it (run by the
 #                                      glassine-deploy-accept service as the
-#                                      system goes down)
+#                                      system goes down, and by glassine-hibernate
+#                                      before it writes the session)
 #   glassine-loader-mark request menu|recovery|other:NAME
 #                                      the one-shot request for the next start
 #                                      (docs/boot-partition.md "Keys"): menu, the
@@ -108,13 +111,16 @@
 # What this start did, in RUN_DIR (deploy.conf, default /run/glassine):
 #   loader-marked     the healthy mark was written in this start (by this tool)
 #   health-failed     a health check failed in this start (glassine-deploy-accept)
+#   uncounted         the shutdown step took this start out of the count already (a
+#                     hibernation the kernel then refused); glassine-hibernate removes
+#                     it after a resume, which is a counted start again
 #   booted            bare:* = a bare boot (the initramfs)
 #   limit-start       this start is the loader's start of the previous set for
 #                     its limit (the record's started = this boot's set,
 #                     started_why=limit), written by `healthy` whether or not the
 #                     mark's write succeeds: glassine-deploy-accept then runs
 #                     glassine-bootimg rollback --limit (010 FR-013)
-# The shutdown step takes one off only when neither of the first two is there,
+# The shutdown step takes one off only when none of the first three is there,
 # the start was no bare boot, the record's `started` is the set this boot runs
 # (glassine.img= on the command line) and `started_why` is default, limit or
 # choice. Under a parent (BOOT_FORM=raw), a `started` that is empty with
@@ -283,6 +289,7 @@ fi
 if [ "$cmd" = shutdown ]; then
     [ ! -e "$RUN_DIR/loader-marked" ] || exit 0
     [ ! -e "$RUN_DIR/health-failed" ] || exit 0
+    [ ! -e "$RUN_DIR/uncounted" ] || exit 0
     case $(cat "$RUN_DIR/booted" 2>/dev/null) in bare:*) exit 0 ;; esac
     run=$(tr ' ' '\n' < "$CMDLINE" | sed -n 's/^glassine\.img=//p' | head -n 1)
     # under a parent (the raw form) the baseline may run with no image id
@@ -454,6 +461,7 @@ shutdown)
     case $why in default|limit|choice) ;; *) exit 0 ;; esac
     [ "$count" != 0 ] || exit 0
     if gp_write "$GP_DIR" unmarked=$((count - 1)); then
+        : > "$RUN_DIR/uncounted"
         say "an orderly shutdown: this start taken out of the count (unmarked $count -> $((count - 1)))"
     else
         say "the shutdown step not written: $GP_WHY"; rc=1

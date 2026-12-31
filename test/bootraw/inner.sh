@@ -206,7 +206,7 @@ mstart() {  # a fresh start: the table, the golden slots, the loader's count (un
     fresh $MI; $R init $MI 2>/dev/null
     $M seed $MI $GB/loader.a $GB/loader.b
     $M next $MI unmarked=2 started=$RUNSET started_why=default zz_unknown=keep "$@"
-    rm -f $MR/loader-marked $MR/health-failed $MR/kernel-boot $MR/deploy-once $MR/limit-start; echo d1 > $MR/booted
+    rm -f $MR/loader-marked $MR/health-failed $MR/kernel-boot $MR/deploy-once $MR/limit-start $MR/uncounted; echo d1 > $MR/booted
     cp $MI $W/m0
 }
 rec() { $M item $MI record | sed -n "s/^$1=//p"; }
@@ -223,6 +223,7 @@ d=[i for i in range(len(a)) if a[i]!=b[i]]; sys.exit(0 if d and min(d)>=65536 an
 ok "healthy again: unmarked is 0 already, nothing written" "cp $MI $W/m1 && mark healthy 2>/dev/null && cmp -s $MI $W/m1"
 mstart
 rm -f $MR/loader-marked
+rm -f $MR/uncounted      # a start of its own
 ok "shutdown: one off the count (2 -> 1), the loader reads it" "mark shutdown 2>/dev/null && [ \"\$(rec unmarked)\" = 1 ] && [ \"\$(slot)\" = 'a 3 1' ]"
 mstart drew=1 display_failed=2
 ok "display-retry: display_failed and drew cleared, unmarked as it was" "mark display-retry 2>$W/err && [ -z \"\$(rec display_failed)\" ] && [ -z \"\$(rec drew)\" ] && [ \"\$(rec unmarked)\" = 2 ] && grep -q 'display_failed=2 cleared' $W/err"
@@ -239,6 +240,7 @@ ok "request: usage (no word, an unknown one, trial): 2, nothing written" "mark r
 ok "request menu: the loader reads request=menu, both slots valid, seq 3, every other key kept" "mark request menu 2>$W/err && [ \"\$(slot)\" = 'a 3 1' ] && [ \"\$(rec request)\" = menu ] && [ \"\$(rec unmarked)\" = 2 ] && [ \"\$(rec zz_unknown)\" = keep ] && grep -q 'request=menu written' $W/err"
 cp $MI $W/m1
 ok "request menu again: nothing written" "mark request menu 2>/dev/null && cmp -s $MI $W/m1"
+rm -f $MR/uncounted      # a start of its own
 ok "the shutdown step after it: one off the count, the request kept, both slots valid" "mark shutdown 2>/dev/null && [ \"\$(slot)\" = 'b 4 1' ] && [ \"\$(rec request)\" = menu ] && [ \"\$(rec unmarked)\" = 1 ]"
 ok "request recovery replaces it (the person's last choice)" "mark request recovery 2>/dev/null && [ \"\$(rec request)\" = recovery ] && [ \"\$(slot)\" = 'a 5 1' ]"
 ok "request clear: the loader reads no request" "mark request clear 2>$W/err && [ -z \"\$(rec request)\" ] && grep -q 'request=recovery cleared' $W/err"
@@ -290,19 +292,24 @@ mstart default= default_rec= previous= previous_rec= recovery= recovery_rec= sta
 ok "under a parent: healthy on a baseline start: unmarked=0" "mark healthy 2>/dev/null && [ \"\$(rec unmarked)\" = 0 ]"
 mstart default= default_rec= previous= previous_rec= recovery= recovery_rec= started= started_why=default
 echo "BOOT_IMAGE=vmlinuz glassine.img=feedfacefeedface" > $MW/cmdline
+rm -f $MR/uncounted      # a start of its own
 ok "under a parent: shutdown on a baseline start (an image id neither slot names): one off (2 -> 1)" "mark shutdown 2>/dev/null && [ \"\$(rec unmarked)\" = 1 ]"
 mstart default= default_rec= previous= previous_rec= recovery= recovery_rec= started= started_why=default
 echo "BOOT_IMAGE=vmlinuz glassine.img=$RUNSET" > $MW/cmdline
+rm -f $MR/uncounted      # a start of its own
 ok "under a parent: a baseline start, but this boot runs the set the other slot names: nothing written" "mark shutdown 2>/dev/null && cmp -s $MI $W/m0"
 mstart default= default_rec= previous= previous_rec= recovery= recovery_rec= started= started_why=default
 echo "BOOT_IMAGE=vmlinuz" > $MW/cmdline
+rm -f $MR/uncounted      # a start of its own
 ok "under a parent: shutdown on a baseline start with no glassine.img=: one off" "mark shutdown 2>/dev/null && [ \"\$(rec unmarked)\" = 1 ]"
 echo "BOOT_IMAGE=vmlinuz glassine.img=$RUNSET" > $MW/cmdline
 mstart default= default_rec= previous= previous_rec= recovery= recovery_rec= started= started_why=default trial=abcdefabcdefabcd
 echo "BOOT_IMAGE=vmlinuz glassine.img=abcdefabcdefabcd" > $MW/cmdline
+rm -f $MR/uncounted      # a start of its own
 ok "under a parent: a baseline start, but this boot runs the record's trial set: nothing written" "mark shutdown 2>/dev/null && cmp -s $MI $W/m0"
 echo "BOOT_IMAGE=vmlinuz glassine.img=$RUNSET" > $MW/cmdline
 mstart default= default_rec= started= started_why=request
+rm -f $MR/uncounted      # a start of its own
 ok "under a parent: started empty but not by default (a request): nothing written" "mark shutdown 2>/dev/null && cmp -s $MI $W/m0"
 mstart
 ok "glassine-deploy-accept on a raw board: the healthy mark written" "menv sh /p/sbin/glassine-deploy-accept > $W/out 2>&1 && [ \"\$(rec unmarked)\" = 0 ] && grep -q 'healthy mark written (unmarked 2 -> 0)' $W/out"
@@ -385,9 +392,11 @@ chmod +x $MW/deploy.cand
 acc() { rm -f $W/deploy.calls; menv env GLASSINE_DEPLOY=$MW/deploy.cand sh /p/sbin/glassine-deploy-accept > $W/out 2>&1; }
 mstart; cp $W/dev/xd1 $W/x1
 ok "no partition named glassine-boot: accept 0, the candidate accepted, the mark's failure said, nothing written" "MDEV='' MSB=$W/sb0 acc && grep -qx 'accept d1' $W/deploy.calls && grep -q '0 partitions named glassine-boot: nothing written' $W/out && grep -q 'the healthy mark failed (exit 1)' $W/out && grep -q 'd1 accepted' $W/out && [ ! -e $MR/loader-marked ] && cmp -s $MI $W/m0 && cmp -s $W/dev/xd1 $W/x1"
+rm -f $MR/uncounted      # a start of its own
 ok "no partition named glassine-boot: shutdown 1, said, nothing written" "! MDEV='' MSB=$W/sb0 mark shutdown 2>$W/err && grep -q '0 partitions named glassine-boot' $W/err && cmp -s $MI $W/m0 && cmp -s $W/dev/xd1 $W/x1"
 mstart; fresh $MI; cp $MI $W/m0
 ok "a boot partition of zeros (no table): accept 0, the candidate accepted, the mark's failure said, still all zeros" "acc && grep -qx 'accept d1' $W/deploy.calls && grep -q 'holds nothing: nothing written' $W/out && grep -q 'the healthy mark failed (exit 1)' $W/out && grep -q 'd1 accepted' $W/out && [ ! -e $MR/loader-marked ] && cmp -s $MI $W/m0"
+rm -f $MR/uncounted      # a start of its own
 ok "a boot partition of zeros: shutdown 1, said, still all zeros" "! mark shutdown 2>$W/err && grep -q 'holds nothing' $W/err && cmp -s $MI $W/m0"
 mstart
 

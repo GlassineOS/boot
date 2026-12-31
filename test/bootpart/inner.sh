@@ -215,7 +215,10 @@ $M next $BP request= started=$C1 started_why=request
 boot $C1; gs_update $K tries=0 requested=; rm -f $W/run/glassine-bootimg.requested
 mkdir -p $W/rundir; echo d1 > $W/rundir/booted
 export GLASSINE_BI_RUN_DIR=$W/rundir
+printf '#!/bin/sh\necho "$1 ${GLASSINE_LOADER_MARK_LOCKED:-} $(grep -c %s /proc/mounts)" >> %s/pmark\n' $W/rundir $W > $W/pmarktool; chmod +x $W/pmarktool; : > $W/pmark
+export GLASSINE_LOADER_MARK=$W/pmarktool
 ok "promote on the trial boot: accepted, the record's default = the trial set, previous = the old default" "$B promote 2>$W/err && [ \"\$(kv current)\" = 7.1.0-b ] && [ \"\$(kv current_img)\" = $C1 ] && [ \"\$(rec default)\" = $C1 ] && [ \"\$(rec previous)\" = $I0 ] && [ -z \"\$(rec trial)\" ] && [ \"\$(rec default_rec)\" = \"\$(gs_kv $BI/$C1.manifest set_rec)\" ]"
+ok "accept: the healthy mark with the verdict, once, the boot partition unmounted, the lock held (010 FR-023)" "[ \"\$(cat $W/pmark)\" = 'healthy 1 0' ]"
 ok "accept: both slots valid and alike but for seq (written twice), unknown keys kept" "[ \"\$($M in-use $BP | head -n 1 | cut -d' ' -f3)\" = 1 ] && [ \"\$(rec started)\" = $C1 ] && [ \"\$(rec recovery)\" = 714c2000398993cc ] && [ \"\$(sed '/^seq=/d;/^check=/d' $BP/glassine/loader.a | md5sum)\" = \"\$(sed '/^seq=/d;/^check=/d' $BP/glassine/loader.b | md5sum)\" ]"
 ok "accept: both sets kept (default and previous), writing cleared" "[ \$(ls $BP/glassine/sets | wc -l) = 2 ] && [ -z \"\$(kv writing)\" ] && [ \"\$(st state)\" = none ]"
 [ -z "${BP_EXPORT:-}" ] || cp -a $BP $BP_EXPORT/accept
@@ -246,6 +249,7 @@ ok "install, the first record write cut (both tries): refused, no candidate, the
 echo 0 > $W/cnt
 ok "the next install after the cut: written (the cut slot written over)" "$B install 7.2.0-c --initramfs c1@1 >/dev/null 2>&1 && [ \"\$(rec trial)\" = \"\$(kv candidate_img)\" ]"
 C2=$(kv candidate_img)
+: > $W/pmark
 # accept whose record write is cut both times: the record's default as it was, the candidate failed
 $B reboot-test 2>/dev/null; rm -f $W/run/glassine-bootimg.requested; $M next $BP request= started=$C2 started_why=request
 boot $C2; gs_update $K tries=0 requested=
@@ -382,7 +386,7 @@ printf '#!/bin/sh\nexit 0\n' > $MH/10-ok; chmod +x $MH/10-ok
 mstart() {
     cp $D/golden/loader.a $D/golden/loader.b $MB/glassine/
     $M next $MB unmarked=2 started=$RUNSET started_why=default zz_unknown=keep "$@"
-    rm -f $MR/loader-marked $MR/health-failed $MR/kernel-boot $MR/deploy-once $MR/limit-start; echo d1 > $MR/booted; : > $MW/calls
+    rm -f $MR/loader-marked $MR/health-failed $MR/kernel-boot $MR/deploy-once $MR/limit-start $MR/uncounted; echo d1 > $MR/booted; : > $MW/calls
     cp $MB/glassine/loader.a $W/ma; cp $MB/glassine/loader.b $W/mb
 }
 menv() { env ${MNODEV:+-u GLASSINE_BI_BOOTPART_DEV} PATH=$MW:$PATH GLASSINE_DEPLOY_CONF=$MW/conf GLASSINE_DEPLOY=$MW/deploy GLASSINE_ACCEPT_UPTIME=$MW/uptime \
@@ -490,6 +494,17 @@ for w in limit choice; do
     mstart started_why=$w
     ok "shutdown, started_why=$w: one off" "mshut && [ \"\$($M get $MB unmarked)\" = 1 ]"
 done
+mstart
+ok "shutdown twice in one start (a hibernation the kernel refused, then the shutdown): one off, not two" "mshut && mshut && [ \"\$($M get $MB unmarked)\" = 1 ] && [ -e $MR/uncounted ]"
+# early hibernations, again and again: each resume is a start the loader counts
+mstart unmarked=0; hib_ok=1
+for i in 1 2 3 4 5; do
+    n=$($M get $MB unmarked); $M next $MB unmarked=$((n + 1)) started=$RUNSET started_why=default
+    rm -f $MR/uncounted      # glassine-hibernate, after the resume
+    [ "$($M get $MB unmarked)" = 1 ] || hib_ok=0
+    mshut || hib_ok=0
+done
+ok "five hibernations before the healthy mark: the count never passes 1 (010 FR-012)" "[ $hib_ok = 1 ] && [ \"\$($M get $MB unmarked)\" = 0 ]"
 mstart started_why=request
 ok "shutdown, started_why=request (a trial): nothing" "mshut && same"
 mstart started=$OTHERSET

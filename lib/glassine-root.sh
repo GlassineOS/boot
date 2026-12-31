@@ -554,7 +554,7 @@ gr_carry() {
     } > "$_gr_r/restart" || return 1
     # the kernel run's files a soft start carries (FR-024)
     if [ -n "${GR_CARRY_FROM:-}" ]; then
-        for _gr_c in kernel-boot loader-marked health-failed limit-done; do
+        for _gr_c in kernel-boot loader-marked health-failed uncounted limit-done; do
             [ ! -e "$GR_CARRY_FROM/$_gr_c" ] || cp "$GR_CARRY_FROM/$_gr_c" "$_gr_r/$_gr_c" || return 1
         done
     fi

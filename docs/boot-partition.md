@@ -363,8 +363,8 @@ write; the loader runs when no system does.
 
 - **The healthy mark** is the write of `unmarked=0`. The boot-success step makes it on
   every start that reaches the health conditions (010 FR-023), whichever set and
-  deployment started, also a start by request (010 FR-044), and again after a resume
-  of a session that had it. It is `glassine-loader-mark healthy`; a mark already at
+  deployment started, also a start by request (010 FR-044), with the verdict that
+  accepts a kernel trial, and again after a resume of a session that had it. It is `glassine-loader-mark healthy`; a mark already at
   `0` is not written again. It changes no other key: in particular it leaves the loader's
   `display_failed` ([handback.md](handback.md#a-display-through-the-firmwares-refresh)),
   which only `glassine-loader-mark display-retry` clears.
@@ -384,8 +384,9 @@ write; the loader runs when no system does.
   `request=recovery`.
 - **A deployment picked in the list** leaves no mark in the record (010 FR-042): the
   set starts as it would have without the pick, with the same count and `started_why`.
-- **The shutdown step** takes one off `unmarked`, never below 0, when the system shuts
-  down or restarts in an orderly way, the running set is `started`, `started_why` is
+- **The shutdown step** takes one off `unmarked`, never below 0 and once per start, when
+  the system shuts down, restarts in an orderly way or hibernates (`glassine-hibernate`,
+  before it writes the session; the start that resumes it is counted again), the running set is `started`, `started_why` is
   `default`, `limit` or `choice`, no healthy mark was written in this start, the start
   was no bare boot and no health check failed in it. It is `glassine-loader-mark
   shutdown`, run by the stop of the `glassine-deploy-accept` service when OpenRC goes
