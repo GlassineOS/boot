@@ -136,6 +136,16 @@ ok "not the booted deployment: the replay downloads into a writable cache and in
 ok "not the booted deployment: no cache directory left in the new deployment, none mounted" "[ ! -e $U/deployments/\$(st staged)/apk-cache ] && ! grep -q 'apk-cache' /proc/mounts"
 clear_staged; echo c1 > $W/run/booted
 
+# the user's own repository keys come along; one the new base lists as retired doesn't, also
+# not under another name. b4: b1 with such a list
+ls /etc/apk/keys/*.pub | head -n 1 > $W/k; { cat "$(cat $W/k)"; echo; } > $R/etc/apk/keys/mine.rsa.pub; { cat "$(cat $W/k)"; echo; echo; } > $R/etc/apk/keys/old.rsa.pub
+cp $R/etc/apk/keys/old.rsa.pub $R/etc/apk/keys/renamed.rsa.pub
+ok "keys: without a list every key of the system before comes along" "$G stage b2 --yes >$W/o 2>&1 && [ -e $U/deployments/\$(st staged)/build/etc/apk/keys/mine.rsa.pub ] && [ -e $U/deployments/\$(st staged)/build/etc/apk/keys/old.rsa.pub ]"
+clear_staged; btrfs -q subvolume snapshot $S/bases/b1 $S/bases/b4
+{ echo '# retired'; echo "$(sha256sum < $R/etc/apk/keys/old.rsa.pub | cut -d ' ' -f 1)  glassine-old"; } > $S/bases/b4/usr/share/glassine/retired-apk-keys; btrfs property set -ts $S/bases/b4 ro true
+ok "keys: a retired one stays behind, said, the user's own comes along" "$G stage b4 --yes >$W/o 2>&1 && B=$U/deployments/\$(st staged)/build && [ -x \$B/usr/bin/tree ] && [ -e \$B/etc/apk/keys/mine.rsa.pub ] && [ ! -e \$B/etc/apk/keys/old.rsa.pub ] && [ ! -e \$B/etc/apk/keys/renamed.rsa.pub ] && grep -q 'leaving out the retired package key old.rsa.pub' $W/o"
+clear_staged; rm -f $R/etc/apk/keys/mine.rsa.pub $R/etc/apk/keys/old.rsa.pub $R/etc/apk/keys/renamed.rsa.pub
+
 . /p/test/replay/room.sh
 
 umount $R/proc $R/dev $R; umount $S $W/udmnt; losetup -d $SD; losetup -d $UDEV; cd /; umount $W

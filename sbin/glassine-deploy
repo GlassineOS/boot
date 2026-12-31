@@ -1455,13 +1455,27 @@ replay_cmd() {
     [ "$WHOLE" = 1 ] || [ -z "$(awk 'FILENAME == ARGV[1] { h[$0] = 1; next } !(($2 " " $3) in h)' "$t/ri" "$t/plan")" ]
 }
 
+# key_retired FILE LIST: LIST (glassine-keys ships it: "sha256 name" lines) has FILE's
+# sha256. By content, so a retired key can't come back under another name
+key_retired() {
+    [ -r "$2" ] || return 1
+    _kr=$(sha256sum < "$1" | cut -d ' ' -f 1)
+    [ -n "$_kr" ] && awk -v s="$_kr" '$1 == s { f = 1 } END { exit !f }' "$2"
+}
+
 # replay_all: the replay itself, from an empty build layer. WHOLE=0: in steps; 1: each
 # command in one go. 1: the steps can't do it (the caller does it again in one go)
 replay_all() {
     replay_mount
     cat "$t/repos" >> "$M/etc/apk/repositories" || die "cannot write the repositories"
+    # the keys of repositories the user added; not one the new base says is retired
     for k in "$view"/etc/apk/keys/*; do
-        [ -e "$k" ] && [ ! -e "$M/etc/apk/keys/${k##*/}" ] && cp -p "$k" "$M/etc/apk/keys/"
+        [ -e "$k" ] && [ ! -e "$M/etc/apk/keys/${k##*/}" ] || continue
+        if key_retired "$k" "$M/usr/share/glassine/retired-apk-keys"; then
+            echo "glassine-deploy: leaving out the retired package key ${k##*/}"
+        else
+            cp -p "$k" "$M/etc/apk/keys/"
+        fi
     done
     replay_apk update || echo "glassine-deploy: no fresh package lists, going on with the cached ones"
     replay_list del "$t/del" ||
